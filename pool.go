@@ -56,10 +56,20 @@ func sendPoolBatch() {
 	// filenames = dynamicMix()
 	// Read binomialMix of outbound files from the Pool
 	filenames := binomialMix()
-	// remailer-* replies aren't anonymous, so they aren't mixed.
+	// remailer-* replies aren't anonymous, so they aren't mixed.  At most
+	// maxRepliesPerBatch go with a batch: their From can be forged to name
+	// mail servers that never answer, and the batch waits for them.
 	replies, _ := readDir(cfg.Files.Pooldir, "r")
+	if len(replies) > maxRepliesPerBatch {
+		replies = replies[:maxRepliesPerBatch]
+	}
 	sendPoolFiles(append(filenames, replies...))
 }
+
+// maxRepliesPerBatch is how many remailer-* replies a pool batch sends.
+// Below poolWorkers, so they run side by side and hold up a batch for one
+// smtpTimeout at most; the rest wait for the next batches.
+const maxRepliesPerBatch = 2
 
 // poolWorkers is how many pool files are sent at the same time.  A mail
 // server that is slow or never answers holds up one worker for up to
@@ -92,10 +102,18 @@ func sendPoolFiles(filenames []string) {
 
 // writeReplyToPool stores a remailer-* reply in the pool, to be sent by
 // sendReplyFile.
+// At most maxPooledReplies remailer-* replies wait in the pool: they leave
+// maxRepliesPerBatch per batch, and under a flood of forged requests more
+// would only grow the pool and keep a genuine reply waiting for days.
 func writeReplyToPool(msg []byte) error {
+	if waiting, _ := readDir(cfg.Files.Pooldir, "r"); len(waiting) >= maxPooledReplies {
+		return fmt.Errorf("%d replies already wait to be sent", len(waiting))
+	}
 	_, err := writePoolFile("r", msg)
 	return err
 }
+
+const maxPooledReplies = 32
 
 // sendReplyFile sends a pooled remailer-* reply to its To address and
 // deletes it.  A reply gets one attempt: the request's From can be forged,
