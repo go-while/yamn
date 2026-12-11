@@ -14,9 +14,10 @@
 // address, loopback, and what -allow adds; no DNS is involved. Others get
 // "554" from mx and a closed connection from www.
 //
-// www serves directories over http, and can write an mlist2.txt that lists
-// every remailer in a pubring.mix as perfect, for the network's first
-// keyring before pingers measure it; mlist2 writes it once.
+// www serves directories and files over http.  On the hub it collects the
+// key.txt every node serves into a pubring.mix (-collect), and writes an
+// mlist2.txt that lists every remailer in it as perfect, for the network's
+// first keyring before pingers measure it; mlist2 writes it once.
 //
 // It needs only Go's standard library.
 package main

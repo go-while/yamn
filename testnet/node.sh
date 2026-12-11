@@ -180,10 +180,11 @@ start() {
 	# No file name expansion for the allow.txt entries (a "*" there).
 	set -f
 	supervise mx "$B/tnode" mx "$@" $(allow_args)
-	set --
-	has_role hub && set -- -serve "/=$T/www" -mlist2 "$T/www"
+	# Every node serves its key.txt; the hub collects them into its pubring.mix.
+	set -- -serve "/key.txt=$T/remailer/key.txt"
+	has_role hub && set -- "$@" -serve "/=$T/www" -collect "$T/www" -mlist2 "$T/www"
 	has_role pinger && [ -d "$PINGER_HOME/results" ] && set -- "$@" -serve "/pinger/=$PINGER_HOME/results"
-	[ $# -gt 0 ] && supervise www "$B/tnode" www -listen ":$HTTP_PORT" -nodes "$T/nodes.txt" $(allow_args) "$@"
+	supervise www "$B/tnode" www -listen ":$HTTP_PORT" -nodes "$T/nodes.txt" $(allow_args) "$@"
 	set +f
 	supervise yamn "$B/yamn" --config "$T/remailer/yamn.yml" --dir "$T/remailer" -M -D
 }
