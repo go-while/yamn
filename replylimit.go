@@ -42,12 +42,13 @@ type replyLimiter struct {
 // the day (int64) and the 8-byte hashes, all big-endian.
 var replyLimitMagic = []byte("YRL1")
 
-// maxReplyLimitFile caps the limiter's file: 1 MiB is about 130,000
-// addresses in a day.  maxReplyHashes is how many fit; once a day has that
-// many, no more replies are sent that day, so the file stays loadable.
+// maxReplyHashes caps the replies a remailer sends in one UTC day, to all
+// addresses together: forged requests can't make it mail more, and the file,
+// rewritten on every reply, stays small (maxReplyLimitFile, about 16 KiB).
+// A go-echolot pinger asks one remailer at most 14 times a day.
 const (
-	maxReplyLimitFile = 1 << 20
-	maxReplyHashes    = (maxReplyLimitFile - 4 - 32 - 8) / 8
+	maxReplyHashes    = 2048
+	maxReplyLimitFile = 4 + 32 + 8 + 8*maxReplyHashes
 )
 
 // load reads the limiter's state from file and keeps it there from now on.
