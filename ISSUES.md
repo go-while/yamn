@@ -79,11 +79,11 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
 | [Y-63](#y-63-disk-errors-in-the-daemons-own-work-panic) | Low | Disk errors in the daemon's own work panic | open |
 | [Y-64](#y-64-yamn--r-reads-stdin-without-a-limit) | Low | `yamn -R` reads stdin without a limit | open |
 | [Y-65](#y-65-notes-from-the-outside-reviews) | Info | Notes from the outside reviews | see entry |
-| [Y-66](#y-66-forged-tag-addresses-get-a-reply-each) | Low | Forged `+tag` addresses get a reply each | fix in `0ec126e` (#94, on #85) |
-| [Y-67](#y-67-replies-to-silent-mail-servers-hold-up-mix-batches) | Medium | Replies to silent mail servers hold up mix batches | fix in `5abe6e0`, `6ad524b` (#90) |
-| [Y-68](#y-68-a-held-key-change-is-accepted-after-one-download) | Low | A held key change is accepted after one download | fix in `f805bda` (#91) |
-| [Y-69](#y-69-a-remailer-address-with-capitals-doesnt-match-keytxt) | Low | A remailer address with capitals doesn't match `key.txt` | fix in `967d859` (#92) |
-| [Y-70](#y-70-the-relaxed-chain-fallback-ignores-statsdistance) | Low | The relaxed chain fallback ignores `stats.distance` | fix in `0a9a267` (#93) |
+| [Y-66](#y-66-forged-tag-addresses-get-a-reply-each) | Low | Forged `+tag` addresses get a reply each | fixed (`0ec126e`, #94) |
+| [Y-67](#y-67-replies-to-silent-mail-servers-hold-up-mix-batches) | Medium | Replies to silent mail servers hold up mix batches | fixed (`5abe6e0`, `6ad524b`, #90) |
+| [Y-68](#y-68-a-held-key-change-is-accepted-after-one-download) | Low | A held key change is accepted after one download | fixed (`f805bda`, #91) |
+| [Y-69](#y-69-a-remailer-address-with-capitals-doesnt-match-keytxt) | Low | A remailer address with capitals doesn't match `key.txt` | fixed (`967d859`, #92) |
+| [Y-70](#y-70-the-relaxed-chain-fallback-ignores-statsdistance) | Low | The relaxed chain fallback ignores `stats.distance` | fixed (`0a9a267`, #93) |
 | [Y-71](#y-71-partial-chunks-can-block-multi-chunk-mail-at-an-exit) | Low | Partial chunks can block multi-chunk mail at an exit | open |
 | [Y-72](#y-72-pin-and-signature-state-files-arent-locked) | Low | Pin and signature state files aren't locked | open |
 
@@ -703,7 +703,7 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   (`mail.mx_relay: true`); verdict: fix soon.
 - **Found:** outside review (Gemini, 2026-12-11, YG-01), confirmed by
   reading; the pool cap from the review of the fix.
-- **Status:** fix in `5abe6e0`, `6ad524b` (branch `fix/67-reply-batch`, #90).
+- **Status:** fixed in `5abe6e0`, `6ad524b` (branch `fix/67-reply-batch`, #90).
   Tests: `TestPoolBatchRepliesCapped`, `TestReplyPoolCapped`.
 
 ## Low
@@ -1293,8 +1293,7 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   that accepts `+tags`; verdict: fix soon.
 - **Found:** outside review (Gemini, 2026-12-11, YG-01), confirmed by
   reading. The daily total (2048) came with #85 (`0fd05ef`).
-- **Status:** fix in `0ec126e` (branch `fix/66-reply-plus-cap`, #94, on
-  #85).
+- **Status:** fixed in `0ec126e` (branch `fix/66-reply-plus-cap`, #94).
   Test: `TestReplyLimitMailbox`.
 
 ### Y-68: A held key change is accepted after one download
@@ -1312,7 +1311,7 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   conditions: `urls.key_pinning: hold` (the default); verdict: fix soon.
 - **Found:** outside review (Gemini, 2026-12-11, Y-A), confirmed by
   reading.
-- **Status:** fix in `f805bda` (branch `fix/68-pin-sightings`, #91). Test:
+- **Status:** fixed in `f805bda` (branch `fix/68-pin-sightings`, #91). Test:
   `TestPinSightingNeedsDownload`.
 
 ### Y-69: A remailer address with capitals doesn't match `key.txt`
@@ -1331,7 +1330,7 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   soon.
 - **Found:** outside review (Gemini, 2026-12-11, YG-02), confirmed by
   reading.
-- **Status:** fix in `967d859` (branch `fix/69-address-case`, #92). Test:
+- **Status:** fixed in `967d859` (branch `fix/69-address-case`, #92). Test:
   `TestRemailerAddressLowerCase`.
 
 ### Y-70: The relaxed chain fallback ignores `stats.distance`
@@ -1347,7 +1346,7 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   soon.
 - **Found:** outside review (Gemini, 2026-12-11, Y-D), confirmed by
   reading.
-- **Status:** fix in `0a9a267` (branch `fix/70-relaxed-distance`, #93). Test:
+- **Status:** fixed in `0a9a267` (branch `fix/70-relaxed-distance`, #93). Test:
   `TestChainRelaxedKeepsDistance`.
 
 ### Y-71: Partial chunks can block multi-chunk mail at an exit
