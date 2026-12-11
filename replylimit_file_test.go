@@ -93,7 +93,7 @@ func TestReplyLimitFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.rollover()
-	for i := 0; len(l.sent) < maxReplyHashes-1; i++ {
+	for i := 0; len(l.sent) < maxReplyHashes-2; i++ {
 		l.sent[uint64(i)] = struct{}{}
 	}
 	if !l.allowed("last@example.invalid") {
@@ -106,8 +106,8 @@ func TestReplyLimitFull(t *testing.T) {
 		t.Error("allowed a reply with the day's set full")
 	}
 	// The file is rewritten on every reply: a full day stays small.
-	if fi, err := os.Stat(file); err != nil || fi.Size() > maxReplyLimitFile || fi.Size() > 16<<10+44 {
-		t.Fatalf("file %v, err %v; want at most %d bytes and 16 KiB of hashes", fi, err, maxReplyLimitFile)
+	if fi, err := os.Stat(file); err != nil || fi.Size() > maxReplyLimitFile || fi.Size() > 32<<10+44 {
+		t.Fatalf("file %v, err %v; want at most %d bytes and 32 KiB of hashes", fi, err, maxReplyLimitFile)
 	}
 	l2 := newReplyLimiter()
 	if err := l2.load(file); err != nil || len(l2.sent) != maxReplyHashes {

@@ -16,7 +16,8 @@ import (
 	"github.com/crooks/yamn/crandom"
 )
 
-// replyLimiter allows one remailer-* reply per address per day (UTC).  The
+// replyLimiter allows one remailer-* reply per address per day (UTC), and
+// at most maxPerMailbox per mailbox and maxReplies in all.  The
 // From address of a request can be forged, so without a limit anyone could
 // make a remailer mail its key or help text to a third party any number of
 // times.
@@ -42,12 +43,17 @@ type replyLimiter struct {
 // the day (int64) and the 8-byte hashes, all big-endian.
 var replyLimitMagic = []byte("YRL1")
 
-// maxReplyHashes caps the replies a remailer sends in one UTC day, to all
+// maxReplies caps the replies a remailer sends in one UTC day, to all
 // addresses together: forged requests can't make it mail more, and the file,
-// rewritten on every reply, stays small (maxReplyLimitFile, about 16 KiB).
-// A go-echolot pinger asks one remailer at most 14 times a day.
+// rewritten on every reply, stays small (maxReplyLimitFile, about 32 KiB).
+// maxPerMailbox caps them per mailbox, the address without its +tag: a
+// forged From of victim+1, victim+2 ... reaches one inbox.  A go-echolot
+// pinger asks one remailer at most 14 times a day, each time from a new
+// +tag.  Each reply stores two hashes (address and mailbox slot).
 const (
-	maxReplyHashes    = 2048
+	maxReplies        = 2048
+	maxPerMailbox     = 32
+	maxReplyHashes    = 2 * maxReplies
 	maxReplyLimitFile = 4 + 32 + 8 + 8*maxReplyHashes
 )
 
@@ -129,17 +135,39 @@ func (l *replyLimiter) rollover() {
 	}
 }
 
-// allowed reports whether addr hasn't had a reply yet today (and the day's
-// set isn't full).
+// mailboxSlot returns the hash of the first of addr's mailbox slots not used
+// today, and false when all maxPerMailbox are.  The mailbox is the address
+// with the +tag of its local part removed; the NUL bytes keep slot strings
+// apart from addresses (validRecipient refuses NUL).  The caller holds l.mu.
+func (l *replyLimiter) mailboxSlot(addr string) (uint64, bool) {
+	at := strings.LastIndexByte(addr, '@')
+	local, domain := addr[:max(at, 0)], addr[at+1:]
+	if plus := strings.IndexByte(local, '+'); plus >= 0 {
+		local = local[:plus]
+	}
+	for i := 0; i < maxPerMailbox; i++ {
+		h := l.hash(fmt.Sprintf("\x00%s@%s\x00%d", local, domain, i))
+		if _, used := l.sent[h]; !used {
+			return h, true
+		}
+	}
+	return 0, false
+}
+
+// allowed reports whether addr hasn't had a reply yet today, its mailbox
+// has had fewer than maxPerMailbox and the day fewer than maxReplies.
 func (l *replyLimiter) allowed(addr string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.rollover()
-	if len(l.sent) >= maxReplyHashes {
+	if len(l.sent)+2 > maxReplyHashes {
 		return false
 	}
-	_, done := l.sent[l.hash(addr)]
-	return !done
+	if _, done := l.sent[l.hash(addr)]; done {
+		return false
+	}
+	_, free := l.mailboxSlot(addr)
+	return free
 }
 
 // record notes that addr got a reply today.  An error means the note
@@ -148,6 +176,9 @@ func (l *replyLimiter) record(addr string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.rollover()
+	if h, free := l.mailboxSlot(addr); free {
+		l.sent[h] = struct{}{}
+	}
 	l.sent[l.hash(addr)] = struct{}{}
 	return l.save()
 }
