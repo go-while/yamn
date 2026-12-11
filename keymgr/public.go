@@ -45,6 +45,7 @@ type Pubring struct {
 	pinMode        PinMode
 	held           map[string]string // Remailers held by pinning, by name and address: why
 	pinEvents      []PinEvent        // What pinning reported at the last import
+	fetched        func() time.Time  // When the keyring's sources were last downloaded, if not its mtime
 }
 
 func NewPubring(pubfile, statfile string) *Pubring {
@@ -76,6 +77,14 @@ func (p *Pubring) UseExpired() {
 func (p *Pubring) SetPinning(file string, mode PinMode) {
 	p.pinFile = file
 	p.pinMode = mode
+}
+
+// SetFetched sets how to find when the keyring's sources were last
+// downloaded, for a keyring that is only rewritten when it changes (merged
+// from pingers).  Pinning counts another sighting of a held change only
+// after a new download.
+func (p *Pubring) SetFetched(fetched func() time.Time) {
+	p.fetched = fetched
 }
 
 // HasHeld reports whether pinning held a remailer at the last import.
@@ -427,7 +436,13 @@ func (p *Pubring) ImportPubring() (err error) {
 		if err != nil {
 			return fmt.Errorf("key pins: %w", err)
 		}
-		rems, p.held, p.pinEvents = pins.check(rems, p.pinMode, time.Now())
+		fetched := stat.ModTime()
+		if p.fetched != nil {
+			if t := p.fetched(); t.After(fetched) {
+				fetched = t
+			}
+		}
+		rems, p.held, p.pinEvents = pins.check(rems, p.pinMode, time.Now(), fetched)
 		if err := pins.Save(); err != nil {
 			p.pinEvents = append(p.pinEvents, PinEvent{Warn: true, Msg: fmt.Sprintf("Saving key pins: %s", err)})
 		}

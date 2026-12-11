@@ -274,9 +274,9 @@ func (s *PinStore) released(h *HeldChange, now time.Time) bool {
 }
 
 // check compares the keys of a keyring (after dropAmbiguous) with the pins
-// at now.  It returns the keys to use, why remailers are held (by name and
-// address), and what to report.
-func (s *PinStore) check(rems []Remailer, mode PinMode, now time.Time) (use []Remailer, held map[string]string, events []PinEvent) {
+// at now; fetched is when the keyring was downloaded.  It returns the keys
+// to use, why remailers are held (by name and address), and what to report.
+func (s *PinStore) check(rems []Remailer, mode PinMode, now, fetched time.Time) (use []Remailer, held map[string]string, events []PinEvent) {
 	held = make(map[string]string)
 	note := func(warn bool, format string, a ...any) {
 		events = append(events, PinEvent{Warn: warn, Msg: fmt.Sprintf(format, a...)})
@@ -357,11 +357,13 @@ func (s *PinStore) check(rems []Remailer, mode PinMode, now time.Time) (use []Re
 		}
 		h.Reason = strings.Join(why, "; ")
 
-		// The same change as before counts as another sighting.
+		// The same change as before counts as another sighting, if the
+		// keyring was downloaded again since the last one: re-reading
+		// the same file proves nothing.
 		if old := s.Held[addr]; old != nil && old.Name == h.Name && old.Keyid == h.Keyid {
 			old.OldName, old.OldAddress, old.OldKeyid, old.Reason = h.OldName, h.OldAddress, h.OldKeyid, h.Reason
 			h = old
-			if now.Sub(h.LastSighting) >= pinSightingGap {
+			if now.Sub(h.LastSighting) >= pinSightingGap && fetched.After(h.LastSighting) {
 				h.Sightings++
 				h.LastSighting = now
 			}

@@ -9,6 +9,7 @@ import (
 	"net/mail"
 	"os"
 	"path"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -61,7 +62,15 @@ func loopServer() (err error) {
 		log.Error(dbOpenError("chunk database", cfg.Files.ChunkDB, dbErr))
 		os.Exit(1)
 	}
+	// A single run returns: release the database, as for the ID log.
+	defer ChunkDb.Close()
 	ChunkDb.SetExpire(cfg.Remailer.ChunkExpire)
+	// The once-a-day limit on remailer-* replies also holds across runs.
+	// Read it only now: holding the database locks, no other remailer on
+	// these files can write it until this one ends.
+	if err := fooReplies.load(filepath.Join(cfg.Files.Pooldir, ".replylimit")); err != nil {
+		log.Warnf("remailer-* reply limit: %s", err)
+	}
 
 	// Expire old entries in the ID Log
 	idLogExpire()
@@ -164,8 +173,14 @@ func loopServer() (err error) {
 			hourly = time.Now()
 		}
 
-		// Break out of the loop if we're not running as a daemon
+		// Break out of the loop if we're not running as a daemon.  A
+		// single run reads, processes and sends: without the daemon's
+		// pool goroutine, send one pool batch (and the remailer-*
+		// replies) here, unless -S flushes the whole pool afterwards.
 		if !runAsDaemon {
+			if !flag.Send {
+				sendPoolBatch()
+			}
 			break
 		}
 
@@ -787,7 +802,8 @@ func remailerFoo(subject, from string) (err error) {
 	// name ("Alice <alice@example.org>"), which isn't a valid SMTP recipient.
 	fromAddr, err := mail.ParseAddress(from)
 	if err != nil {
-		err = fmt.Errorf("ignoring remailer-* request with invalid From %q: %w", from, err)
+		log.Tracef("remailer-* request with invalid From %q: %s", from, err)
+		err = errors.New("ignoring a remailer-* request with an invalid From")
 		return
 	}
 	sender := fromAddr.Address
@@ -797,18 +813,20 @@ func remailerFoo(subject, from string) (err error) {
 	}
 	// The From header can be forged, so reply at most once a day per address.
 	if !fooReplies.allowed(sender) {
-		err = fmt.Errorf("already replied to %s today, ignoring %s", sender, subject)
+		log.Tracef("already replied to %s today, ignoring %q", sender, subject)
+		err = errors.New("ignoring a remailer-* request: already replied to this sender today")
 		return
 	}
 	// Addresses on the destination block list get no replies either.  If
 	// the list can't be read, don't reply.
 	blockList, err := readDestBlock(cfg.Files.DestBlock)
 	if err != nil {
-		err = fmt.Errorf("unable to read destination block list, ignoring %s: %w", subject, err)
+		err = fmt.Errorf("ignoring a remailer-* request: unable to read destination block list: %w", err)
 		return
 	}
 	if destBlocked(blockList, sender) {
-		err = fmt.Errorf("%s is on the destination block list, ignoring %s", sender, subject)
+		log.Tracef("%s is on the destination block list, ignoring %q", sender, subject)
+		err = errors.New("ignoring a remailer-* request: the sender is on the destination block list")
 		return
 	}
 	m := quickmail.NewMessage()
@@ -884,26 +902,26 @@ func remailerFoo(subject, from string) (err error) {
 				cfg.Remailer.Name))
 		m.Filename = cfg.Files.Help
 	} else {
-		if len(subject) > 20 {
-			// Truncate long subject headers before logging them
-			subject = subject[:20]
-		}
-		err = fmt.Errorf("ignoring request for %s", subject)
+		log.Tracef("unknown remailer-* request %q", subject)
+		err = errors.New("ignoring an unknown remailer-* request")
 		return
 	}
 	var msg []byte
 	msg, err = m.Compile()
 	if err != nil {
-		log.Infof("Unable to send %s", subject)
+		log.Infof("Unable to build the remailer-* reply: %s", err)
 		return
 	}
 	// Count the reply before it's sent.  Its address may belong to a mail
 	// server that never answers, and each request would cost a send.
-	fooReplies.record(sender)
+	if err := fooReplies.record(sender); err != nil {
+		log.Warnf("Saving the remailer-* reply limit: %s", err)
+	}
 	// The reply is sent from the pool, so a slow mail server can't hold up
 	// the processing of incoming mail.
 	if err = writeReplyToPool(msg); err != nil {
-		err = fmt.Errorf("unable to pool the %s reply: %w", subject, err)
+		log.Tracef("unable to pool the reply to %q", subject)
+		err = fmt.Errorf("unable to pool the remailer-* reply: %w", err)
 	}
 	return
 }
