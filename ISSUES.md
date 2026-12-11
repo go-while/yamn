@@ -79,6 +79,13 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
 | [Y-63](#y-63-disk-errors-in-the-daemons-own-work-panic) | Low | Disk errors in the daemon's own work panic | open |
 | [Y-64](#y-64-yamn--r-reads-stdin-without-a-limit) | Low | `yamn -R` reads stdin without a limit | open |
 | [Y-65](#y-65-notes-from-the-outside-reviews) | Info | Notes from the outside reviews | see entry |
+| [Y-66](#y-66-forged-tag-addresses-get-a-reply-each) | Low | Forged `+tag` addresses get a reply each | fix in `0ec126e` (branch `fix/66-reply-plus-cap`) |
+| [Y-67](#y-67-replies-to-silent-mail-servers-hold-up-mix-batches) | Medium | Replies to silent mail servers hold up mix batches | fix in `5abe6e0`, `6ad524b` (branch `fix/67-reply-batch`) |
+| [Y-68](#y-68-a-held-key-change-is-accepted-after-one-download) | Low | A held key change is accepted after one download | fix in `f805bda` (branch `fix/68-pin-sightings`) |
+| [Y-69](#y-69-a-remailer-address-with-capitals-doesnt-match-keytxt) | Low | A remailer address with capitals doesn't match `key.txt` | fix in `967d859` (branch `fix/69-address-case`) |
+| [Y-70](#y-70-the-relaxed-chain-fallback-ignores-statsdistance) | Low | The relaxed chain fallback ignores `stats.distance` | fix in `0a9a267` (branch `fix/70-relaxed-distance`) |
+| [Y-71](#y-71-partial-chunks-can-block-multi-chunk-mail-at-an-exit) | Low | Partial chunks can block multi-chunk mail at an exit | open |
+| [Y-72](#y-72-pin-and-signature-state-files-arent-locked) | Low | Pin and signature state files aren't locked | open |
 
 ---
 
@@ -680,6 +687,25 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   `TestSingleRunSendsPool`, `TestSingleRunDeliversPooledMail`,
   `TestSingleRunWithFlushLeavesPool`.
 
+### Y-67: Replies to silent mail servers hold up mix batches
+
+- **Where:** `pool.go` (`sendPoolBatch`, `writeReplyToPool`).
+- **Impact:** every pool batch sent all pooled `remailer-*` replies along
+  with the mix batch, four at a time, and waited for all of them. With
+  direct MX delivery (the default) a reply to a mail server that never
+  answers holds a worker for the whole SMTP timeout (5 minutes), so
+  forged requests from addresses at such servers held up mix forwarding
+  for hours.
+- **Fix:** at most 2 replies per batch, and at most 32 waiting in the
+  pool; more requests get no reply.
+- **Fields:** harm: DoS (mix mail delayed); who: anyone who mails
+  forged `remailer-*` requests; conditions: default config
+  (`mail.mx_relay: true`); verdict: fix soon.
+- **Found:** outside review (Gemini, 2026-12-11, YG-01), confirmed by
+  reading; the pool cap from the review of the fix.
+- **Status:** fix in `5abe6e0`, `6ad524b` (branch `fix/67-reply-batch`).
+  Tests: `TestPoolBatchRepliesCapped`, `TestReplyPoolCapped`.
+
 ## Low
 
 ### Y-14: Biased shuffle
@@ -1252,6 +1278,111 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   pipes mail to `yamn -R`, bounded by its message size limit; verdict:
   issue list only.
 - **Found:** outside reviews (2026-11-23), confirmed by reading.
+- **Status:** open.
+
+### Y-66: Forged `+tag` addresses get a reply each
+
+- **Where:** `replylimit.go` (`fooReplies`), used by `remailerFoo`.
+- **Impact:** the reply limit is one reply per address and day, but
+  `victim+1@`, `victim+2@` ... are different addresses for one mailbox:
+  forged requests could send it a reply each, up to the daily total.
+- **Fix:** at most 32 replies a day per mailbox, the address without its
+  `+tag` (other delimiters aren't grouped).
+- **Fields:** harm: unwanted mail to a third party; who: anyone who mails
+  forged `remailer-*` requests; conditions: default config, a mailbox
+  that accepts `+tags`; verdict: fix soon.
+- **Found:** outside review (Gemini, 2026-12-11, YG-01), confirmed by
+  reading. The daily total itself (2048) came with #85.
+- **Status:** fix in `0ec126e` (branch `fix/66-reply-plus-cap`, on #85).
+  Test: `TestReplyLimitMailbox`.
+
+### Y-68: A held key change is accepted after one download
+
+- **Where:** `keymgr/pins.go` (`PinStore.check`), `keymgr/public.go`
+  (`ImportPubring`).
+- **Impact:** key pinning accepts a held key change after 24 hours and two
+  sightings 30 minutes apart, but every import counted as a sighting, and
+  a remailer re-imports the keyring every hour while a change is held: one
+  download, followed by failed ones, was enough.
+- **Fix:** count a sighting only if the keyring was downloaded since the
+  last one (the file's mtime, or the newest `pubring.mix.<pinger>`).
+- **Fields:** harm: policy bypass (the second confirmation of a key
+  change); who: a pinger or keyring source that is hostile or faulty once;
+  conditions: `urls.key_pinning: hold` (the default); verdict: fix soon.
+- **Found:** outside review (Gemini, 2026-12-11, Y-A), confirmed by
+  reading.
+- **Status:** fix in `f805bda` (branch `fix/68-pin-sightings`). Test:
+  `TestPinSightingNeedsDownload`.
+
+### Y-69: A remailer address with capitals doesn't match `key.txt`
+
+- **Where:** `config/config.go`; uses of `remailer.address` in `server.go`,
+  `mail.go`, `utils.go`, `selfcheck.go`.
+- **Impact:** `key.txt` carries the address in lower case, but
+  `remailer-conf`, the From of replies and the loop check used it as
+  written in `yamn.yml`: with capitals there, a pinger that compares the
+  two doesn't publish the remailer, and a packet to its own address in
+  lower case isn't seen as looping back. (Part of the self-loop note of
+  Y-65: a next hop written in capitals still isn't matched.)
+- **Fix:** lowercase `remailer.address` when the config file is read.
+- **Fields:** harm: wrong reply (the remailer isn't listed); who: the
+  operator's config; conditions: an address with capitals; verdict: fix
+  soon.
+- **Found:** outside review (Gemini, 2026-12-11, YG-02), confirmed by
+  reading.
+- **Status:** fix in `967d859` (branch `fix/69-address-case`). Test:
+  `TestRemailerAddressLowerCase`.
+
+### Y-70: The relaxed chain fallback ignores `stats.distance`
+
+- **Where:** `chain.go` (`makeChain`).
+- **Impact:** when no remailer meets the latency and uptime criteria, a
+  remailer relaxes them for its dummies and random hops, and took the
+  relaxed candidates without the distance check: a chain could go through
+  one remailer twice in a row.
+- **Fix:** keep the distance whenever a candidate is left with it.
+- **Fields:** harm: weaker chains (dummy traffic); who: nobody, the state
+  of the network; conditions: no remailer meets the criteria; verdict: fix
+  soon.
+- **Found:** outside review (Gemini, 2026-12-11, Y-D), confirmed by
+  reading.
+- **Status:** fix in `0a9a267` (branch `fix/70-relaxed-distance`). Test:
+  `TestChainRelaxedKeepsDistance`.
+
+### Y-71: Partial chunks can block multi-chunk mail at an exit
+
+- **Where:** `server.go` (chunk handling under `remailer.chunk_limit`).
+- **Impact:** an exit keeps at most `chunk_limit` (1000) partial chunks
+  for `chunk_expire` (7) days and refuses the first chunk of a new
+  multi-chunk message beyond that. 1000 first chunks of messages that
+  never complete fill it, and multi-chunk mail through that exit is
+  refused for a week. The refused packet's ID stays in the ID log, so a
+  second copy is dropped as a duplicate even after space frees up.
+- **Fix:** evict the oldest partial message instead of refusing, or
+  forget the ID of a refused chunk.
+- **Fields:** harm: DoS (multi-chunk mail at one exit); who: anyone who
+  can send packets to the exit; conditions: default config; verdict:
+  issue list only.
+- **Found:** outside review (Gemini, 2026-12-11, Y-B), confirmed by
+  reading; not shown by a run.
+- **Status:** open.
+
+### Y-72: Pin and signature state files aren't locked
+
+- **Where:** `keymgr/pins.go` (`LoadPins`, `Save`), `signatures.go`
+  (`checkSignature`, `sigstate.json`), the keyring refresh.
+- **Impact:** unlike the pool, ID log and chunk database, these files take
+  no lock. `yamn --pin-accept` or `--pin-reject` while the daemon imports
+  the keyring can have the decision overwritten by the daemon's save; two
+  processes fetching at once can drop one key's rollback time from
+  `sigstate.json` or leave a `.minisig` that doesn't match its file, so
+  the pinger is skipped until the next fetch.
+- **Fix:** a lock file around keyring refresh and the state files.
+- **Fields:** harm: a lost operator decision, a pinger skipped for an
+  hour; who: the local operator, by timing; conditions: two yamn processes
+  at once; verdict: issue list only.
+- **Found:** outside review (Gemini, 2026-12-11, Y-C), pin files
+  confirmed by reading, the signature race plausible.
 - **Status:** open.
 
 ## Info
