@@ -79,7 +79,7 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
 | [Y-63](#y-63-disk-errors-in-the-daemons-own-work-panic) | Low | Disk errors in the daemon's own work panic | open |
 | [Y-64](#y-64-yamn--r-reads-stdin-without-a-limit) | Low | `yamn -R` reads stdin without a limit | open |
 | [Y-65](#y-65-notes-from-the-outside-reviews) | Info | Notes from the outside reviews | see entry |
-| [Y-66](#y-66-forged-tag-addresses-get-a-reply-each) | Low | Forged `+tag` addresses get a reply each | fix in `0ec126e` (branch `fix/66-reply-plus-cap`) |
+| [Y-66](#y-66-forged-tag-addresses-get-a-reply-each) | Low | Forged `+tag` addresses get a reply each | fix in `0ec126e` (not pushed yet, on #85) |
 | [Y-67](#y-67-replies-to-silent-mail-servers-hold-up-mix-batches) | Medium | Replies to silent mail servers hold up mix batches | fix in `5abe6e0`, `6ad524b` (#90) |
 | [Y-68](#y-68-a-held-key-change-is-accepted-after-one-download) | Low | A held key change is accepted after one download | fix in `f805bda` (#91) |
 | [Y-69](#y-69-a-remailer-address-with-capitals-doesnt-match-keytxt) | Low | A remailer address with capitals doesn't match `key.txt` | fix in `967d859` (#92) |
@@ -1292,8 +1292,10 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   forged `remailer-*` requests; conditions: default config, a mailbox
   that accepts `+tags`; verdict: fix soon.
 - **Found:** outside review (Gemini, 2026-12-11, YG-01), confirmed by
-  reading. The daily total itself (2048) came with #85.
-- **Status:** fix in `0ec126e` (branch `fix/66-reply-plus-cap`, on #85).
+  reading. The daily total (2048) is part of the #85 update (`0fd05ef`,
+  not pushed yet).
+- **Status:** fix in `0ec126e` (branch `fix/66-reply-plus-cap`, on #85;
+  not pushed yet).
   Test: `TestReplyLimitMailbox`.
 
 ### Y-68: A held key change is accepted after one download
@@ -1353,9 +1355,9 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
 
 - **Where:** `server.go` (chunk handling under `remailer.chunk_limit`).
 - **Impact:** an exit keeps at most `chunk_limit` (1000) partial chunks
-  for `chunk_expire` (7) days and refuses the first chunk of a new
-  multi-chunk message beyond that. 1000 first chunks of messages that
-  never complete fill it, and multi-chunk mail through that exit is
+  for `chunk_expire` (7) days and beyond that refuses any chunk that
+  doesn't complete its message. 1000 first chunks of messages that never
+  complete fill it, and multi-chunk mail through that exit is
   refused for a week. The refused packet's ID stays in the ID log, so a
   second copy is dropped as a duplicate even after space frees up.
 - **Fix:** evict the oldest partial message instead of refusing, or
