@@ -27,9 +27,12 @@ isn't announced to the public pingers, and no mail can leave it.
   every 2 minutes whatever it has (`size: 0`, `min_send: 1`): a test
   network has too little traffic for the defaults.
 - **Keyring and stats.** In step 1, the hub serves `pubring.mix` (the
-  remailers' `key.txt` files, collected by `testnet.sh keyring`) and an
-  `mlist2.txt` that lists every remailer as perfect, both over http on
-  port 8080 ([`tnode www`](tnode)). In step 2, go-echolot pingers on the
+  remailers' `key.txt` files) and an `mlist2.txt` that lists every
+  remailer as perfect, both over http on port 8080 ([`tnode www`](tnode)).
+  Every node serves its `key.txt` at `/key.txt`, and the hub collects them
+  every 30 minutes, so its keyring follows the remailers' key rotations; a
+  node that doesn't answer keeps its last entry. `testnet.sh keyring` does
+  the same at once. In step 2, go-echolot pingers on the
   nodes with the `pinger` role measure the network and publish signed
   files; tnode delivers `pinger@` to `/var/lib/go-echolot/Maildir` and
   serves `/var/lib/go-echolot/results` at `/pinger/`.
@@ -70,7 +73,7 @@ line in `go.mod` makes that Go fetch the newer toolchain itself.
 ./testnet.sh build     # static yamn (committed HEAD) and tnode
 ./testnet.sh deploy    # copy them, write each node's configs
 ./testnet.sh init      # each remailer creates its keys
-./testnet.sh keyring   # publish the keys on the hub
+./testnet.sh keyring   # publish the keys on the hub (it updates them every 30 minutes)
 ./testnet.sh start     # the hub first, then the others
 ./testnet.sh send 5    # 5 test messages from the hub to its inbox
 ./testnet.sh inbox     # what arrived (a 3-hop chain takes ~5-10 minutes)
