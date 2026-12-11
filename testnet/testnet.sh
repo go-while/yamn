@@ -132,8 +132,14 @@ _deploy)
 	on "$n" "sh node.sh setup $n"
 	sh "$SELF" _boot "$n"
 	;;
-_boot) bootscript on | $SSH "root@$(ip "$2")" sh -s | sed "s/^/$2: /" ;;
-_noboot) bootscript off | $SSH "root@$(ip "$2")" sh -s | sed "s/^/$2: /" ;;
+_boot | _noboot)
+	# Not through a pipe into sed: a failed hook must fail deploy and clean.
+	[ "$1" = _boot ] && w=on || w=off
+	r=0
+	out=$(bootscript "$w" | $SSH "root@$(ip "$2")" sh -s 2>&1) || r=$?
+	[ -z "$out" ] || printf '%s\n' "$out" | sed "s/^/$2: /"
+	exit $r
+	;;
 _init) on "$2" "sh node.sh init" ;;
 _start) on "$2" "sh node.sh start" | sed "s/^/$2: /" ;;
 _stop) on "$2" "sh node.sh stop" | sed "s/^/$2: /" ;;
