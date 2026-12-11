@@ -102,10 +102,18 @@ func sendPoolFiles(filenames []string) {
 
 // writeReplyToPool stores a remailer-* reply in the pool, to be sent by
 // sendReplyFile.
+// At most maxPooledReplies remailer-* replies wait in the pool: they leave
+// maxRepliesPerBatch per batch, and under a flood of forged requests more
+// would only grow the pool and keep a genuine reply waiting for days.
 func writeReplyToPool(msg []byte) error {
+	if waiting, _ := readDir(cfg.Files.Pooldir, "r"); len(waiting) >= maxPooledReplies {
+		return fmt.Errorf("%d replies already wait to be sent", len(waiting))
+	}
 	_, err := writePoolFile("r", msg)
 	return err
 }
+
+const maxPooledReplies = 32
 
 // sendReplyFile sends a pooled remailer-* reply to its To address and
 // deletes it.  A reply gets one attempt: the request's From can be forged,

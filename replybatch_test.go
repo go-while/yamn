@@ -33,3 +33,20 @@ func TestPoolBatchRepliesCapped(t *testing.T) {
 		t.Errorf("one batch made %d connections and left %d replies, want 2 and 3", n, len(left))
 	}
 }
+
+// TestReplyPoolCapped checks that no more replies are pooled while 32 wait
+// to be sent.
+func TestReplyPoolCapped(t *testing.T) {
+	setupTarpitTest(t, time.Second)
+	for i := 0; i < 32; i++ {
+		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n")); err == nil {
+		t.Error("a 33rd reply was pooled")
+	}
+	if left, _ := readDir(cfg.Files.Pooldir, "r"); len(left) != 32 {
+		t.Errorf("%d replies in the pool, want 32", len(left))
+	}
+}
