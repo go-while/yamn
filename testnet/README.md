@@ -73,8 +73,8 @@ line in `go.mod` makes that Go fetch the newer toolchain itself.
 ./testnet.sh build     # static yamn (committed HEAD) and tnode
 ./testnet.sh deploy    # copy them, write each node's configs
 ./testnet.sh init      # each remailer creates its keys
+./testnet.sh keyring   # publish the keys on the hub (it updates them every 30 minutes)
 ./testnet.sh start     # the hub first, then the others
-./testnet.sh keyring   # publish the keys on the hub now (it also does so every 30 minutes)
 ./testnet.sh send 5    # 5 test messages from the hub to its inbox
 ./testnet.sh inbox     # what arrived (a 3-hop chain takes ~5-10 minutes)
 ./testnet.sh status    # daemons, pool, Maildir and spool per node
