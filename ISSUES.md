@@ -7,7 +7,10 @@ Status values: **open**, **in progress**, **fixed** (with commit).
 
 Y-23 to Y-52 come from a second review of `master` at `15acb78`
 (2026-10-21; crypto/packets, mail/network, client/config). Y-53 to Y-57
-were found later. Each status line names the tests that came with the fix.
+were found later. Y-58 to Y-60 and Y-62 to Y-65 come from three outside
+reviews of `master` at `ea98ade` (2026-11-23), each checked in the code
+before it was listed; they also reopened Y-48. Y-61 comes from the review
+of the Y-59 fix. Each status line names the tests that came with the fix.
 
 | ID | Severity | Summary | Status |
 |---|---|---|---|
@@ -58,7 +61,7 @@ were found later. Each status line names the tests that came with the fix.
 | [Y-45](#y-45-config-silent-fallbacks-unknown-keys-no-value-checks) | Low | Config: silent fallbacks, unknown keys, no value checks | fixed (6182aa3) |
 | [Y-46](#y-46-client-exit-status-and-argument-checks) | Low | Client: exit status and argument checks | fixed (b2b3976) |
 | [Y-47](#y-47-the-client-keeps-the-from-address-and-reply-to) | Low | The client keeps the From address and Reply-To | fixed (3510062) |
-| [Y-48](#y-48-logs-reveal-recipients-and-chains) | Low | Logs reveal recipients and chains | fixed (36d0474) |
+| [Y-48](#y-48-logs-reveal-recipients-and-chains) | Low | Logs reveal recipients and chains | fixed (36d0474 client; cafc93f exit, #87) |
 | [Y-49](#y-49-the-keyring-is-fetched-at-send-time) | Low | The keyring is fetched at send time | fixed (6902217) |
 | [Y-50](#y-50-smaller-mail-issues) | Info | Smaller mail issues | fixed (12 commits, see entry) |
 | [Y-51](#y-51-smaller-client-and-documentation-issues) | Info | Smaller client and documentation issues | fixed (f221517) |
@@ -68,6 +71,21 @@ were found later. Each status line names the tests that came with the fix.
 | [Y-55](#y-55-one-line-over-64-kb-makes-a-whole-keyring-or-stats-file-unusable) | Medium | One line over 64 KB makes a whole keyring or stats file unusable | fixed (86774a6) |
 | [Y-56](#y-56-yamn-runs-as-root-without-complaint) | Low | yamn runs as root without complaint | fixed (c8a0cd4, d30f12b) |
 | [Y-57](#y-57-a-second-remailer-on-the-same-files-panics) | Low | A second remailer on the same files panics | fixed (c27ca3b) |
+| [Y-58](#y-58-incoming-armor-is-collected-without-a-size-limit) | Low | Incoming armor is collected without a size limit | fixed (8d3229c, #84) |
+| [Y-59](#y-59-a-single-remailer-run-doesnt-send) | Medium | A single remailer run doesn't send | fixed (203c58e, #85) |
+| [Y-60](#y-60-onion-recipients-go-to-smtp_relay-without-tor_socks) | Low | `.onion` recipients go to `smtp_relay` without `tor_socks` | fixed (778ea74, #86) |
+| [Y-61](#y-61-the-remailer--reply-limit-is-per-process) | Low | The `remailer-*` reply limit is per process | fixed (b6c0787, #85) |
+| [Y-62](#y-62-a-relays-5xx-to-one-recipient-holds-back-the-others) | Low | A relay's 5xx to one recipient holds back the others | open |
+| [Y-63](#y-63-disk-errors-in-the-daemons-own-work-panic) | Low | Disk errors in the daemon's own work panic | open |
+| [Y-64](#y-64-yamn--r-reads-stdin-without-a-limit) | Low | `yamn -R` reads stdin without a limit | open |
+| [Y-65](#y-65-notes-from-the-outside-reviews) | Info | Notes from the outside reviews | see entry |
+| [Y-66](#y-66-forged-tag-addresses-get-a-reply-each) | Low | Forged `+tag` addresses get a reply each | fixed (`0ec126e`, #94) |
+| [Y-67](#y-67-replies-to-silent-mail-servers-hold-up-mix-batches) | Medium | Replies to silent mail servers hold up mix batches | fixed (`5abe6e0`, `6ad524b`, #90) |
+| [Y-68](#y-68-a-held-key-change-is-accepted-after-one-download) | Low | A held key change is accepted after one download | fixed (`f805bda`, #91) |
+| [Y-69](#y-69-a-remailer-address-with-capitals-doesnt-match-keytxt) | Low | A remailer address with capitals doesn't match `key.txt` | fixed (`967d859`, #92) |
+| [Y-70](#y-70-the-relaxed-chain-fallback-ignores-statsdistance) | Low | The relaxed chain fallback ignores `stats.distance` | fixed (`0a9a267`, #93) |
+| [Y-71](#y-71-partial-chunks-can-block-multi-chunk-mail-at-an-exit) | Low | Partial chunks can block multi-chunk mail at an exit | open |
+| [Y-72](#y-72-pin-and-signature-state-files-arent-locked) | Low | Pin and signature state files aren't locked | open |
 
 ---
 
@@ -651,6 +669,43 @@ were found later. Each status line names the tests that came with the fix.
   other keys. Tests: `TestLineScanner`, `TestPubringLongLine`,
   `TestStatsLongLine`.
 
+### Y-59: A single remailer run doesn't send
+
+- **Where:** `server.go` (`loopServer`).
+- **Impact:** yamn(1) says `-M` without `-D` performs "a single iteration
+  of read, process, send", but only the daemon's pool goroutine called
+  `sendPoolBatch`. With daemon mode off (neither `-D` nor
+  `remailer.daemon`) and without `-S` (which flushes the pool afterwards),
+  nothing was sent. A remailer run from cron decoded its mail and left it
+  in the pool, `remailer-*` replies too (pooled since Y-28), until a
+  daemon or `yamn -S` sent them.
+- **Fix:** end the single pass with one pool batch, except with `-S`.
+- **Found:** outside review (2026-11-23), confirmed by reading.
+- **Status:** fixed in `203c58e` to `6d78b30` (branch
+  `fix/59-nondaemon-send`, #85); yamn(1) notes on cron runs; the reply
+  limit this made necessary is Y-61. Tests:
+  `TestSingleRunSendsPool`, `TestSingleRunDeliversPooledMail`,
+  `TestSingleRunWithFlushLeavesPool`.
+
+### Y-67: Replies to silent mail servers hold up mix batches
+
+- **Where:** `pool.go` (`sendPoolBatch`, `writeReplyToPool`).
+- **Impact:** every pool batch sent all pooled `remailer-*` replies along
+  with the mix batch, four at a time, and waited for all of them. With
+  direct MX delivery (the default) a reply to a mail server that never
+  answers holds a worker for the whole SMTP timeout (5 minutes), so
+  forged requests from addresses at such servers held up mix forwarding
+  for hours.
+- **Fix:** at most 2 replies per batch, and at most 32 waiting in the
+  pool; more requests get no reply.
+- **Fields:** harm: DoS (mix mail delayed); who: anyone who mails
+  forged `remailer-*` requests; conditions: default config
+  (`mail.mx_relay: true`); verdict: fix soon.
+- **Found:** outside review (Gemini, 2026-12-11, YG-01), confirmed by
+  reading; the pool cap from the review of the fix.
+- **Status:** fixed in `5abe6e0`, `6ad524b` (branch `fix/67-reply-batch`, #90).
+  Tests: `TestPoolBatchRepliesCapped`, `TestReplyPoolCapped`.
+
 ## Low
 
 ### Y-14: Biased shuffle
@@ -1032,8 +1087,19 @@ were found later. Each status line names the tests that came with the fix.
   - Create the log file 0600.
   - Mask the password in `--debug`.
 - **Found:** review 2, M-13 and K-18 (from reading the code).
-- **Status:** fixed in `36d0474` (branch `fix/48-client-logging`, #57). Tests:
+- **Status:** the client, log file and password parts were fixed in
+  `36d0474` (branch `fix/48-client-logging`, #57). Tests:
   `TestClientChainNotLogged`, `TestDebugHidesPassword`, `TestLogFileMode`.
+  The exit side (mail.go, pool.go, server.go) was left; three outside
+  reviews (2026-11-23) found it still logged recipients, MX hosts, SMTP
+  replies, rejected mail's From and Subject, and remailer-* requesters at
+  info and warn. Fixed in `cafc93f` to `3aec393` (branch
+  `fix/48-exit-logging`, #87): those lines give the pool file, SMTP and
+  enhanced codes, error kinds and yamn's own reasons; the full text is at
+  trace level. Tests: `TestExitLogsNoRecipients`,
+  `TestRelayLogsNoRecipients`, `TestRejectedMailLogsNoHeaders`,
+  `TestFooRefusalNamesNoSender`, `TestReceivedMailErrorsNotLogged`,
+  `TestPoolFileReasonLogged`, `TestLogBrief`, `TestSMTPConnLog`.
 
 ### Y-49: The keyring is fetched at send time
 
@@ -1112,6 +1178,212 @@ were found later. Each status line names the tests that came with the fix.
   process: is another yamn remailer running with these files?` and exits
   with 1. Tested with two remailers on one directory. Tests:
   `TestDBLocked`, `TestNewIDLogLocked`, `TestNewIDLogInvalidDays`.
+
+### Y-58: Incoming armor is collected without a size limit
+
+- **Where:** `utils.go` (`stripArmor`).
+- **Impact:** the base64 of an incoming remailer message was collected
+  without a limit and decoded before the size check, so anyone who mails
+  a remailer could make it hold about twice a large mail's base64 in
+  memory (yamn set no total limit; only an MTA's message size limit
+  applies). It also read on after the End cutmark and could report a
+  read error before it as a missing cutmark.
+- **Fix:** refuse the message once the base64 passes a packet's size
+  (27308 bytes); stop at the End cutmark; check `scanner.Err()`.
+- **Found:** outside review (2026-11-23), confirmed by reading and a test.
+- **Status:** fixed in `8d3229c` to `fc02f5f` (branch
+  `fix/58-striparmor-bounds`, #84). Tests: `TestStripArmorOversizedPayload`,
+  `TestStripArmorStopsAtEndCutmark`, `TestStripArmorReadError`,
+  `TestStripArmorTruncatedHeader`, `TestStripArmorCapBoundary`,
+  `TestStripArmorLineEnds`, `TestStripArmorErrorAfterEnd`,
+  `TestStripArmorValidPacket`.
+
+### Y-60: `.onion` recipients go to `smtp_relay` without `tor_socks`
+
+- **Where:** `mail.go` (`relaySend`).
+- **Impact:** yamn(1) says mail to a `.onion` domain is refused without
+  `tor_socks`; with `mx_relay` off, `relaySend` handed such recipients to
+  `smtp_relay`, which can't deliver them unless it routes `.onion` itself
+  and may look the name up in DNS.
+- **Fix:** split `.onion` recipients off to the MX path, which refuses
+  them for good without `tor_socks`.
+- **Found:** outside review (2026-11-23), confirmed by reading.
+- **Status:** fixed in `778ea74` to `8501895` (branch
+  `fix/60-onion-without-tor`, #86). Tests: `TestOnionViaRelayWithoutTor`,
+  `TestOnionViaRelayWithoutTorRetry`, `TestOnionViaRelayWithoutTorRefusals`.
+
+### Y-61: The `remailer-*` reply limit is per process
+
+- **Where:** `replylimit.go` (`fooReplies`), used by `remailerFoo`.
+- **Impact:** the once-a-day limit per address (Y-19) was kept in memory
+  and started empty in every process, so separate runs from cron (which
+  send since Y-59) could reply again to the same address on the same day:
+  anyone who forges From could get one reply per run instead of one per
+  day sent to a third party.
+- **Fix:** keep the limiter (key, UTC day, address hashes) in
+  `<pooldir>/.replylimit`.
+- **Found:** council review of the Y-59 fix (2026-11-23, Opus, round 1);
+  a policy bypass, so it blocks that change under the rules of 2026-11-25.
+- **Status:** fixed in `b6c0787` to `6d78b30` (branch
+  `fix/59-nondaemon-send`, #85): read under the database locks, through a
+  1 MiB cap; a full day allows no more replies. Tests:
+  `TestReplyLimitPersists`, `TestReplyLimitDamagedFile`,
+  `TestReplyLimitOversizedFile`, `TestReplyLimitFull`,
+  `TestSingleRunReplyLimitAcrossRuns`.
+
+### Y-62: A relay's 5xx to one recipient holds back the others
+
+- **Where:** `mail.go` (`smtpSend`, `permanentFor`).
+- **Impact:** from `smtp_relay`, only a 5.1.x reply to RCPT counts as a
+  refused recipient; any other 5xx ends the session before DATA (meant
+  for "relaying denied" and similar misconfigurations), so the recipients
+  the relay already accepted wait too, until `pool.max_age` if the refusal
+  persists.
+- **Fix:** treat such a recipient as deferred and send to the accepted
+  ones; keep the session-wide retry only when no recipient is accepted.
+- **Fields:** harm: delayed mail, lost after `pool.max_age` if the
+  refusal persists; who: the operator's own relay, with a message to
+  several recipients; conditions: `mx_relay: false`, a non-5.1.x 5xx to
+  RCPT; verdict: issue list only.
+- **Found:** outside review (2026-11-23), confirmed by reading.
+- **Status:** open.
+
+### Y-63: Disk errors in the daemon's own work panic
+
+- **Where:** `keymgr/secret.go` (`Purge`), `idlog/idlog.go` (`Expire`),
+  `utils.go` (`assertIsPath` in `loopServer`).
+- **Impact:** a failed secring rewrite (a full disk at midnight), a
+  leveldb iterator error or a missing pool directory panics the daemon
+  (exit status 2) outside `decodeSafely`; under a supervisor it can
+  crash-loop, as Y-57 did. The keys stay safe (the old secring is kept).
+- **Fix:** log the error and keep running where the state is intact, or
+  exit 1 with a message (as for Y-57).
+- **Fields:** harm: crash of the remailer daemon (one process, no data
+  lost); who: nobody in practice (a full disk, a leveldb I/O error, a
+  removed pool directory); conditions: any config, at startup or the
+  midnight events; verdict: issue list only.
+- **Found:** outside review (2026-11-23), confirmed by reading.
+- **Status:** open.
+
+### Y-64: `yamn -R` reads stdin without a limit
+
+- **Where:** `yamn.go` (`-R`, `--read-mail`).
+- **Impact:** the MTA hands mail to `yamn -R`, which reads all of stdin
+  into memory before delivering it to the Maildir; only the MTA's message
+  size limit bounds it.
+- **Fix:** read through a limit of a few MB and refuse larger mail.
+  `--import` reads an mbox the operator chose and needs no fixed limit.
+- **Fields:** harm: memory use up to the mail's size (one `yamn -R`
+  process); who: anyone who mails the remailer; conditions: an MTA that
+  pipes mail to `yamn -R`, bounded by its message size limit; verdict:
+  issue list only.
+- **Found:** outside reviews (2026-11-23), confirmed by reading.
+- **Status:** open.
+
+### Y-66: Forged `+tag` addresses get a reply each
+
+- **Where:** `replylimit.go` (`fooReplies`), used by `remailerFoo`.
+- **Impact:** the reply limit is one reply per address and day, but
+  `victim+1@`, `victim+2@` ... are different addresses for one mailbox:
+  forged requests could send it a reply each, up to the daily total.
+- **Fix:** at most 32 replies a day per mailbox, the address without its
+  `+tag` (other delimiters aren't grouped).
+- **Fields:** harm: unwanted mail to a third party; who: anyone who mails
+  forged `remailer-*` requests; conditions: default config, a mailbox
+  that accepts `+tags`; verdict: fix soon.
+- **Found:** outside review (Gemini, 2026-12-11, YG-01), confirmed by
+  reading. The daily total (2048) came with #85 (`0fd05ef`).
+- **Status:** fixed in `0ec126e` (branch `fix/66-reply-plus-cap`, #94).
+  Test: `TestReplyLimitMailbox`.
+
+### Y-68: A held key change is accepted after one download
+
+- **Where:** `keymgr/pins.go` (`PinStore.check`), `keymgr/public.go`
+  (`ImportPubring`).
+- **Impact:** key pinning accepts a held key change after 24 hours and two
+  sightings 30 minutes apart, but every import counted as a sighting, and
+  a remailer re-imports the keyring every hour while a change is held: one
+  download, followed by failed ones, was enough.
+- **Fix:** count a sighting only if the keyring was downloaded since the
+  last one (the file's mtime, or the newest `pubring.mix.<pinger>`).
+- **Fields:** harm: policy bypass (the second confirmation of a key
+  change); who: a pinger or keyring source that is hostile or faulty once;
+  conditions: `urls.key_pinning: hold` (the default); verdict: fix soon.
+- **Found:** outside review (Gemini, 2026-12-11, Y-A), confirmed by
+  reading.
+- **Status:** fixed in `f805bda` (branch `fix/68-pin-sightings`, #91). Test:
+  `TestPinSightingNeedsDownload`.
+
+### Y-69: A remailer address with capitals doesn't match `key.txt`
+
+- **Where:** `config/config.go`; uses of `remailer.address` in `server.go`,
+  `mail.go`, `utils.go`, `selfcheck.go`.
+- **Impact:** `key.txt` carries the address in lower case, but
+  `remailer-conf`, the From of replies and the loop check used it as
+  written in `yamn.yml`: with capitals there, a pinger that compares the
+  two doesn't publish the remailer, and a packet to its own address in
+  lower case isn't seen as looping back. (Part of the self-loop note of
+  Y-65: a next hop written in capitals still isn't matched.)
+- **Fix:** lowercase `remailer.address` when the config file is read.
+- **Fields:** harm: wrong reply (the remailer isn't listed); who: the
+  operator's config; conditions: an address with capitals; verdict: fix
+  soon.
+- **Found:** outside review (Gemini, 2026-12-11, YG-02), confirmed by
+  reading.
+- **Status:** fixed in `967d859` (branch `fix/69-address-case`, #92). Test:
+  `TestRemailerAddressLowerCase`.
+
+### Y-70: The relaxed chain fallback ignores `stats.distance`
+
+- **Where:** `chain.go` (`makeChain`).
+- **Impact:** when no remailer meets the latency and uptime criteria, a
+  remailer relaxes them for its dummies and random hops, and took the
+  relaxed candidates without the distance check: a chain could go through
+  one remailer twice in a row.
+- **Fix:** keep the distance whenever a candidate is left with it.
+- **Fields:** harm: weaker chains (dummy traffic); who: nobody, the state
+  of the network; conditions: no remailer meets the criteria; verdict: fix
+  soon.
+- **Found:** outside review (Gemini, 2026-12-11, Y-D), confirmed by
+  reading.
+- **Status:** fixed in `0a9a267` (branch `fix/70-relaxed-distance`, #93). Test:
+  `TestChainRelaxedKeepsDistance`.
+
+### Y-71: Partial chunks can block multi-chunk mail at an exit
+
+- **Where:** `server.go` (chunk handling under `remailer.chunk_limit`).
+- **Impact:** an exit keeps at most `chunk_limit` (1000) partial chunks
+  for `chunk_expire` (7) days and beyond that refuses any chunk that
+  doesn't complete its message. 1000 first chunks of messages that never
+  complete fill it, and multi-chunk mail through that exit is
+  refused for a week. The refused packet's ID stays in the ID log, so a
+  second copy is dropped as a duplicate even after space frees up.
+- **Fix:** evict the oldest partial message instead of refusing, or
+  forget the ID of a refused chunk.
+- **Fields:** harm: DoS (multi-chunk mail at one exit); who: anyone who
+  can send packets to the exit; conditions: default config; verdict:
+  issue list only.
+- **Found:** outside review (Gemini, 2026-12-11, Y-B), confirmed by
+  reading; not shown by a run.
+- **Status:** open.
+
+### Y-72: Pin and signature state files aren't locked
+
+- **Where:** `keymgr/pins.go` (`LoadPins`, `Save`), `signatures.go`
+  (`checkSignature`, `sigstate.json`), the keyring refresh.
+- **Impact:** unlike the pool, ID log and chunk database, these files take
+  no lock. `yamn --pin-accept` or `--pin-reject` while the daemon imports
+  the keyring can have the decision overwritten by the daemon's save; two
+  processes fetching at once can drop one key's rollback time from
+  `sigstate.json` or leave a `.minisig` that doesn't match its file, so
+  the pinger is skipped until the next fetch.
+- **Fix:** a lock file around keyring refresh and the state files.
+- **Fields:** harm: a lost operator decision, a pinger skipped for an
+  hour; who: the local operator, by timing; conditions: two yamn processes
+  at once; verdict: issue list only.
+- **Found:** outside review (Gemini, 2026-12-11, Y-C), pin files
+  confirmed by reading, the signature race plausible.
+- **Status:** open.
 
 ## Info
 
@@ -1192,3 +1464,34 @@ were found later. Each status line names the tests that came with the fix.
     `x/crypto` gives the same output but wouldn't remove the dependency.
 - **Found:** review 2, C-9 to C-11; dchest review 2026-10-22.
 - **Status:** no action needed.
+
+### Y-65: Notes from the outside reviews
+
+Checked in the code on 2026-11-23 and kept here instead of acting on them:
+
+- **Can be fixed:** a pubring with two keys for one remailer takes the
+  last one in file order as the candidate (`ImportPubring`,
+  `PinStore.check`; pinning may still keep the pinned key), not the newest
+  by date; it needs a pubring that lists both. An invalid or unknown next
+  hop in a packet is logged with its value (`checkNextHop`; a forged
+  value). With the Y-48 fix (#87), MX lookup failures at warn give only
+  the error kind, not which permanent failure it was.
+  `checkPublishedKeys` runs before `startupKeys` purges old keys. A
+  missing `.minisig` can delay a fetch by up to an hour after pinger keys
+  are first configured. Expired pool files count as sent mail in the
+  stats. The self-loop check compares addresses case-sensitively.
+  `dummy()` logs "no known remailers" instead of `makeChain`'s error.
+- **By design:** a held key change whose old key was still listed when it
+  appeared, or came back later, isn't released after 24 hours (yamn(1),
+  key pinning); it is accepted with `--pin-accept`, or as a normal
+  rotation once the pinned key is close to expiring. yamn(1) could say "or
+  was still listed".
+- **Noise for this project:** no `fsync` before rename in
+  `writeFileAtomic`/`PinStore.Save` (on some filesystems a crash can leave
+  an empty file; on ZFS the old or the new file stays); config
+  values of 0 that panic later (invalid configurations); `io/ioutil`,
+  `min`/`max` shadowing, `path` vs `filepath` (Windows only),
+  `WriteConfig` mode 0644 (unused), local-time midnight, the `cfg.Pool.Loop`
+  race and 60/120 message when `pool.loop` is below 120, `ChunkDb` not
+  closed after a single run, `Chunk.Get`'s string compare, the client's
+  header check order for a `\r` in `To`.
