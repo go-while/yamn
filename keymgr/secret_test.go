@@ -71,13 +71,17 @@ func TestPurgeRemovesPurgedKey(t *testing.T) {
 // WriteSecret and WritePublic, whatever the local time zone.
 func TestPurgeWritesUTCDates(t *testing.T) {
 	s := newTestSecring(t)
-	// 02:00 UTC on Nov 4 is 21:00 on Nov 3 in UTC-5.  (Not by setting
-	// time.Local: that races with timers running in the process.)
-	until := time.Date(2026, 11, 4, 2, 0, 0, 0, time.UTC).In(time.FixedZone("UTC-5", -5*3600))
-	addSecret(s, 3, until.AddDate(0, 0, -14), until)
+	// 02:00 UTC is 21:00 the day before in UTC-5.  (Not by setting
+	// time.Local: that races with timers running in the process.)  The
+	// key expires in two weeks, so Purge keeps it whenever the test runs.
+	until := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 14).Add(2 * time.Hour).
+		In(time.FixedZone("UTC-5", -5*3600))
+	from := until.AddDate(0, 0, -14)
+	addSecret(s, 3, from, until)
 	s.Purge()
 	b, _ := os.ReadFile(s.secringFile)
-	if !strings.Contains(string(b), "Created: 2026-10-21\nExpires: 2026-11-04\n") {
+	want := "Created: " + from.UTC().Format("2006-01-02") + "\nExpires: " + until.UTC().Format("2006-01-02") + "\n"
+	if !strings.Contains(string(b), want) {
 		t.Errorf("Purge didn't write UTC dates:\n%s", b)
 	}
 	// Insert stores UTC times too.  time.Local is never time.UTC, so this
