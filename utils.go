@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -156,9 +157,23 @@ func httpGet(url, filename string, validate func([]byte) error) (err error) {
 	return writeFileAtomic(filename, content, 0644)
 }
 
+// downloadTransport is http.DefaultTransport with key shares every server
+// takes.  By default Go 1.27.5 sends X25519MLKEM768 and P-384 key shares in
+// its first ClientHello, and some servers (echolot.virebent.art) refuse a
+// hello without an X25519 share instead of asking for another one.  Without
+// the P-256 and P-384 hybrids and P-521 in the list (Go ignores its order),
+// it sends X25519MLKEM768 and X25519; P-256 and P-384 stay for the rest.
+var downloadTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.TLSClientConfig = &tls.Config{
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384},
+	}
+	return t
+}()
+
 // download returns the content of url, which must be at most limit bytes.
 func download(url string, limit int) (content []byte, err error) {
-	client := &http.Client{Timeout: httpTimeout, CheckRedirect: noDowngrade}
+	client := &http.Client{Transport: downloadTransport, Timeout: httpTimeout, CheckRedirect: noDowngrade}
 	res, err := client.Get(url)
 	if err != nil {
 		return
