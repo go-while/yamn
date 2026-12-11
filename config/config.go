@@ -566,6 +566,9 @@ func (f *Flags) ParseConfig() (*Config, error) {
 			return nil, err
 		}
 		c.Warnings = append(c.Warnings, unknownOptions(cfgFile, yamlBytes)...)
+		// The address goes into key.txt in lower case and next hops are
+		// compared with it, so use the one spelling everywhere.
+		c.Remailer.Address = strings.ToLower(c.Remailer.Address)
 		if err := c.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", cfgFile, err)
 		}
