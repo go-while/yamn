@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -10,7 +12,16 @@ import (
 // never answer hold up a batch for one SMTP timeout, not one per reply.
 func TestPoolBatchRepliesCapped(t *testing.T) {
 	setupTarpitTest(t, time.Second)
-	newFakeSMTP(t, nil, false, "greeting")
+	// Every connection goes to a server that never says a word.
+	var dials atomic.Int32
+	oldDial := smtpDial
+	smtpDial = func(string, string) (net.Conn, error) {
+		dials.Add(1)
+		c, s := net.Pipe()
+		t.Cleanup(func() { s.Close() })
+		return c, nil
+	}
+	t.Cleanup(func() { smtpDial = oldDial })
 	for i := 0; i < 5; i++ {
 		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n")); err != nil {
 			t.Fatal(err)
@@ -18,7 +29,7 @@ func TestPoolBatchRepliesCapped(t *testing.T) {
 	}
 	sendPoolBatch()
 	left, _ := readDir(cfg.Files.Pooldir, "r")
-	if len(left) != 3 {
-		t.Errorf("%d replies left in the pool after one batch, want 3 (2 sent)", len(left))
+	if n := dials.Load(); n != 2 || len(left) != 3 {
+		t.Errorf("one batch made %d connections and left %d replies, want 2 and 3", n, len(left))
 	}
 }
