@@ -15,7 +15,24 @@ func newPubring() *keymgr.Pubring {
 	if mode, err := keymgr.ParsePinMode(cfg.Urls.KeyPinning); err == nil && mode != keymgr.PinOff {
 		p.SetPinning(cfg.Files.Keypins, mode)
 	}
+	if len(cfg.Urls.Pingers) > 0 {
+		p.SetFetched(pingersFetched)
+	}
 	return p
+}
+
+// pingersFetched returns when a pinger's keyring was last downloaded: the
+// merged keyring is only rewritten when it changes.
+func pingersFetched() (newest time.Time) {
+	for _, pg := range cfg.Urls.Pingers {
+		if !validPingerName.MatchString(pg.Name) {
+			continue
+		}
+		if fi, err := os.Stat(pingerFile(cfg.Files.Pubring, pg.Name)); err == nil && fi.ModTime().After(newest) {
+			newest = fi.ModTime()
+		}
+	}
+	return
 }
 
 // importPubring imports the public keyring and logs what key pinning

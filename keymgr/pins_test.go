@@ -12,9 +12,10 @@ import (
 
 // pinRun is one import of a keyring at a time.
 type pinRun struct {
-	t     *testing.T
-	store *PinStore
-	mode  PinMode
+	t       *testing.T
+	store   *PinStore
+	mode    PinMode
+	fetched time.Time // when the keyring was downloaded; zero: at each import
 }
 
 func newPinRun(t *testing.T, mode PinMode) *pinRun {
@@ -35,7 +36,11 @@ func (pr *pinRun) at(now time.Time, keys ...testKey) (used map[string]string, he
 		pr.t.Fatal(err)
 	}
 	rems = dropAmbiguous(rems, func(string, ...any) {})
-	use, held, events := pr.store.check(rems, pr.mode, now)
+	fetched := pr.fetched
+	if fetched.IsZero() {
+		fetched = now
+	}
+	use, held, events := pr.store.check(rems, pr.mode, now, fetched)
 	used = make(map[string]string)
 	for _, r := range use {
 		if _, dup := used[r.name]; dup {

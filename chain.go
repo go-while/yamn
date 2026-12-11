@@ -144,6 +144,11 @@ func makeChain(inChain []string) (outChain []string, err error) {
 						len(candidates),
 					)
 				}
+				// Keep the distance if any candidate is left with it, so a
+				// dummy isn't sent through the same remailer twice in a row.
+				if c := distanceCriteria(candidates, distance); len(c) > 0 {
+					candidates = c
+				}
 			}
 			// A client gets an error here, and doesn't relax the criteria.
 			if len(candidates) == 0 {
