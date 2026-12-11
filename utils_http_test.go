@@ -66,9 +66,9 @@ func TestHTTPGetDowngradeRedirect(t *testing.T) {
 	}))
 	defer secure.Close()
 	// Trust the test server's certificate.
-	old := http.DefaultTransport
-	http.DefaultTransport = secure.Client().Transport
-	defer func() { http.DefaultTransport = old }()
+	old := downloadTransport
+	downloadTransport = secure.Client().Transport.(*http.Transport)
+	defer func() { downloadTransport = old }()
 	out := filepath.Join(t.TempDir(), "pubring.mix")
 	if err := httpGet(secure.URL+"/downgrade", out, nil); err == nil {
 		t.Errorf("https URL was redirected to %s and the plain http download was accepted", plain.URL)
