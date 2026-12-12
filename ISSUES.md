@@ -10,7 +10,9 @@ Y-23 to Y-52 come from a second review of `master` at `15acb78`
 were found later. Y-58 to Y-60 and Y-62 to Y-65 come from three outside
 reviews of `master` at `ea98ade` (2026-11-23), each checked in the code
 before it was listed; they also reopened Y-48. Y-61 comes from the review
-of the Y-59 fix. Each status line names the tests that came with the fix.
+of the Y-59 fix. Y-66 to Y-72 come from outside reviews (Gemini,
+2026-12-11); Y-73 was found by go-echolot. Each status line names the
+tests that came with the fix.
 
 | ID | Severity | Summary | Status |
 |---|---|---|---|
@@ -84,8 +86,9 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
 | [Y-68](#y-68-a-held-key-change-is-accepted-after-one-download) | Low | A held key change is accepted after one download | fixed (`f805bda`, #91) |
 | [Y-69](#y-69-a-remailer-address-with-capitals-doesnt-match-keytxt) | Low | A remailer address with capitals doesn't match `key.txt` | fixed (`967d859`, #92) |
 | [Y-70](#y-70-the-relaxed-chain-fallback-ignores-statsdistance) | Low | The relaxed chain fallback ignores `stats.distance` | fixed (`0a9a267`, #93) |
-| [Y-71](#y-71-partial-chunks-can-block-multi-chunk-mail-at-an-exit) | Low | Partial chunks can block multi-chunk mail at an exit | open |
-| [Y-72](#y-72-pin-and-signature-state-files-arent-locked) | Low | Pin and signature state files aren't locked | open |
+| [Y-71](#y-71-partial-chunks-can-block-multi-chunk-mail-at-an-exit) | Low | Partial chunks can block multi-chunk mail at an exit | fixed (`d3b3244`, #99) |
+| [Y-72](#y-72-pin-and-signature-state-files-arent-locked) | Low | Pin and signature state files aren't locked | fixed (`59513be`, #100) |
+| [Y-73](#y-73-downloads-fail-from-servers-that-reject-go-1275s-tls-key-shares) | Low | Downloads fail from servers that reject Go 1.27.5's TLS key shares | fixed (`752fca8`, #97) |
 
 ---
 
@@ -1365,7 +1368,13 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   issue list only.
 - **Found:** outside review (Gemini, 2026-12-11, Y-B), confirmed by
   reading; not shown by a run.
-- **Status:** open.
+- **Status:** fixed in `d3b3244`, `67ed831`, `7e699d0` (branch
+  `fix/71-chunk-evict`, #99). At the limit one other partial message
+  makes room: the one that expires first, and of those the one missing
+  the most chunks; only if that brings the count under the limit, so
+  chunk files without a record cost no message. Tests:
+  `TestPartialChunkLimit`, `TestPartialChunkLimitOrphans`,
+  `TestEvictMostIncomplete`.
 
 ### Y-72: Pin and signature state files aren't locked
 
@@ -1383,7 +1392,31 @@ of the Y-59 fix. Each status line names the tests that came with the fix.
   at once; verdict: issue list only.
 - **Found:** outside review (Gemini, 2026-12-11, Y-C), pin files
   confirmed by reading, the signature race plausible.
-- **Status:** open.
+- **Status:** fixed in `59513be`, `9adfa73` (branch `fix/72-state-lock`,
+  #100). The keyring download, the keyring import and the key pinning
+  commands take an exclusive flock on `keyring.lock` next to
+  `files.pubring` (nothing changes without flock, e.g. on Windows).
+  Test: `TestKeyStateLock`.
+
+### Y-73: Downloads fail from servers that reject Go 1.27.5's TLS key shares
+
+- **Where:** `utils.go` (`download`).
+- **Impact:** with Go 1.27.5 the download client's first ClientHello
+  carries key shares for X25519MLKEM768 and P-384.
+  `echolot.virebent.art`, a live pinger, answers with `remote error: tls:
+  illegal parameter` instead of asking for another share, so yamn couldn't
+  download keyrings, stats or pinger files from it (`www.mixmin.net`,
+  yamn's default, works).
+- **Fix:** a transport whose TLS config lists X25519MLKEM768, X25519,
+  P-256 and P-384, so the first ClientHello carries X25519MLKEM768 and
+  X25519 shares.
+- **Fields:** harm: wrong reply (downloads from such a server fail); who:
+  nobody, the server's TLS stack; conditions: a pinger URL on such a
+  server; verdict: fix soon.
+- **Found:** go-echolot hit it on the same server (2026-12-11); seen from a
+  test VM with Go 1.27.5.
+- **Status:** fixed in `752fca8` (branch `fix/73-x25519-keyshare`, #97).
+  Test: `TestDownloadX25519KeyShare`. Not tested against the live server.
 
 ## Info
 
