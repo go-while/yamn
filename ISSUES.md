@@ -10,9 +10,9 @@ Y-23 to Y-52 come from a second review of `master` at `15acb78`
 were found later. Y-58 to Y-60 and Y-62 to Y-65 come from three outside
 reviews of `master` at `ea98ade` (2026-11-23), each checked in the code
 before it was listed; they also reopened Y-48. Y-61 comes from the review
-of the Y-59 fix. Y-66 to Y-72 come from outside reviews (Gemini,
-2026-12-11); Y-73 was found by go-echolot. Each status line names the
-tests that came with the fix.
+of the Y-59 fix. Y-66 and Y-68 to Y-72 come from outside reviews
+(Gemini, 2026-12-11), Y-67 from those of 2026-11-23; Y-73 was found by
+go-echolot. Each status line names the tests that came with the fix.
 
 | ID | Severity | Summary | Status |
 |---|---|---|---|
