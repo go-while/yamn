@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -60,31 +62,55 @@ func TestChunkExpiryNotExtended(t *testing.T) {
 	}
 }
 
-// TestPartialChunkLimit checks that remailer.chunk_limit caps the partial chunks
-// kept, and that a chunk completing a message is still accepted.
+// TestPartialChunkLimit checks that remailer.chunk_limit caps the partial
+// chunks kept: a chunk completing a message is accepted at the limit, and
+// another chunk drops the oldest other partial message instead of being
+// refused (Y-71).
 func TestPartialChunkLimit(t *testing.T) {
 	pool := setupChunkDb(t)
 	cfg.Remailer.ChunkLimit = 3
-	// Two messages of three chunks, two chunks of each sent.
 	a1, a2, a3 := testFinal(1, 3), testFinal(2, 3), testFinal(3, 3)
 	a2.messageID, a3.messageID = a1.messageID, a1.messageID
 	b1, b2 := testFinal(1, 3), testFinal(2, 3)
 	b2.messageID = b1.messageID
+	c1, d1 := testFinal(1, 3), testFinal(1, 3)
 	for _, f := range []*slotFinal{a1, a2, b1} {
 		if err := smtpMethod([]byte("chunk"), f); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if err := smtpMethod([]byte("chunk"), b2); err == nil {
-		t.Error("a chunk beyond chunk_limit should be refused")
-	}
-	if n := len(poolFiles(t, pool, "p")); n != 3 {
-		t.Errorf("expected 3 stored chunks, got %d", n)
 	}
 	if err := smtpMethod([]byte("chunk"), a3); err != nil {
 		t.Errorf("a chunk completing a message should be accepted at the limit: %s", err)
 	}
 	if n := len(poolFiles(t, pool, "m")); n != 1 {
 		t.Errorf("the completed message should be assembled, %d pooled", n)
+	}
+	// b1, c1, d1: the limit again.
+	for _, f := range []*slotFinal{c1, d1} {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := smtpMethod([]byte("chunk"), b2); err != nil {
+		t.Errorf("a chunk at chunk_limit should drop an older partial message: %s", err)
+	}
+	if n := len(poolFiles(t, pool, "p")); n != 3 {
+		t.Errorf("expected 3 stored chunks, got %d", n)
+	}
+	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 1 {
+		t.Errorf("message b should keep both its chunks, got %q", items)
+	}
+}
+
+// TestPartialChunkLimitNothingToDrop checks that a chunk is still refused
+// when the stored chunks belong to no other message.
+func TestPartialChunkLimitNothingToDrop(t *testing.T) {
+	pool := setupChunkDb(t)
+	cfg.Remailer.ChunkLimit = 1
+	if err := os.WriteFile(filepath.Join(pool, "porphan"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := smtpMethod([]byte("chunk"), testFinal(1, 3)); err == nil {
+		t.Error("a chunk beyond chunk_limit should be refused when nothing can be dropped")
 	}
 }

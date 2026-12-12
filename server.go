@@ -705,11 +705,15 @@ func smtpMethod(plain []byte, final *slotFinal) (err error) {
 	} else {
 		// Limit the space taken by messages that never complete.  A
 		// chunk that completes its message is always accepted, as
-		// assembling it frees space.
+		// assembling it frees space.  Otherwise the oldest other partial
+		// message makes room, so messages that never complete can't
+		// block new ones until they expire.
 		if cfg.Remailer.ChunkLimit > 0 && countEmpty(chunks) > 1 {
-			if n := ChunkDb.Count(); n >= cfg.Remailer.ChunkLimit {
-				err = fmt.Errorf("refusing chunk: %d partial chunks stored, chunk_limit is %d", n, cfg.Remailer.ChunkLimit)
-				return
+			for n := ChunkDb.Count(); n >= cfg.Remailer.ChunkLimit; n = ChunkDb.Count() {
+				if !ChunkDb.EvictOldest(final.getMessageID()) {
+					err = fmt.Errorf("refusing chunk: %d partial chunks stored, chunk_limit is %d", n, cfg.Remailer.ChunkLimit)
+					return
+				}
 			}
 		}
 		var chunkFilename string

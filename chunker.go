@@ -255,6 +255,38 @@ func (chunk *Chunk) DeleteItems(items []string) (deleted, failed int) {
 	return
 }
 
+// EvictOldest deletes the partial message that expires first (the stamp
+// is a day; among equal ones the first in the DB), apart from keep, and its
+// chunk files.  It returns false if there is none.
+func (chunk *Chunk) EvictOldest(keep []byte) bool {
+	var oldKey []byte
+	var oldStamp string
+	var oldItems []string
+	iter := chunk.db.NewIterator(nil, nil)
+	for iter.Next() {
+		if bytes.Equal(iter.Key(), keep) {
+			continue
+		}
+		stamp, items := chunkItems(iter.Value())
+		if oldKey == nil || stamp < oldStamp {
+			oldKey = append([]byte(nil), iter.Key()...)
+			oldStamp, oldItems = stamp, items
+		}
+	}
+	iter.Release()
+	if oldKey == nil {
+		return false
+	}
+	for _, item := range oldItems {
+		if item != "" {
+			os.Remove(path.Join(cfg.Files.Pooldir, item))
+		}
+	}
+	chunk.Delete(oldKey)
+	log.Infof("chunk_limit reached: dropped the partial message %x", oldKey)
+	return true
+}
+
 // Expire iterates the DB and deletes entries (and files) that exceed the
 // defined age.
 func (chunk *Chunk) Expire() (retained, deleted int) {
