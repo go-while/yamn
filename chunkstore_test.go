@@ -102,6 +102,59 @@ func TestPartialChunkLimit(t *testing.T) {
 	}
 }
 
+// TestPartialChunkLimitOrphans checks that chunk files without a record
+// cost at most one partial message per refused chunk, not all of them.
+func TestPartialChunkLimitOrphans(t *testing.T) {
+	pool := setupChunkDb(t)
+	cfg.Remailer.ChunkLimit = 3
+	a1, b1 := testFinal(1, 3), testFinal(1, 3)
+	for _, f := range []*slotFinal{a1, b1} {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"porphan1", "porphan2"} {
+		if err := os.WriteFile(filepath.Join(pool, name), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := smtpMethod([]byte("chunk"), testFinal(1, 3)); err == nil {
+		t.Error("a chunk should be refused when dropping one message isn't enough")
+	}
+	left := 0
+	for _, f := range []*slotFinal{a1, b1} {
+		if countEmpty(ChunkDb.Get(f.getMessageID(), 3)) == 2 {
+			left++
+		}
+	}
+	if left != 1 {
+		t.Errorf("one partial message should be dropped, %d of 2 left", left)
+	}
+}
+
+// TestEvictMostIncomplete checks that among messages of the same day the
+// one missing the most chunks is dropped.
+func TestEvictMostIncomplete(t *testing.T) {
+	setupChunkDb(t)
+	cfg.Remailer.ChunkLimit = 3
+	a1, a2, b1, c1 := testFinal(1, 3), testFinal(2, 3), testFinal(1, 3), testFinal(1, 3)
+	a2.messageID = a1.messageID
+	for _, f := range []*slotFinal{a1, a2, b1} {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := smtpMethod([]byte("chunk"), c1); err != nil {
+		t.Fatal(err)
+	}
+	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 1 {
+		t.Errorf("the nearly complete message should stay, got %q", items)
+	}
+	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 3 {
+		t.Errorf("the message missing the most chunks should be dropped, got %q", items)
+	}
+}
+
 // TestPartialChunkLimitNothingToDrop checks that a chunk is still refused
 // when the stored chunks belong to no other message.
 func TestPartialChunkLimitNothingToDrop(t *testing.T) {
