@@ -103,7 +103,7 @@ func TestPartialChunkLimit(t *testing.T) {
 }
 
 // TestPartialChunkLimitOrphans checks that chunk files without a record
-// cost at most one partial message per refused chunk, not all of them.
+// cost no partial message: one that wouldn't make room isn't dropped.
 func TestPartialChunkLimitOrphans(t *testing.T) {
 	pool := setupChunkDb(t)
 	cfg.Remailer.ChunkLimit = 3
@@ -121,14 +121,10 @@ func TestPartialChunkLimitOrphans(t *testing.T) {
 	if err := smtpMethod([]byte("chunk"), testFinal(1, 3)); err == nil {
 		t.Error("a chunk should be refused when dropping one message isn't enough")
 	}
-	left := 0
 	for _, f := range []*slotFinal{a1, b1} {
-		if countEmpty(ChunkDb.Get(f.getMessageID(), 3)) == 2 {
-			left++
+		if items := ChunkDb.Get(f.getMessageID(), 3); countEmpty(items) != 2 {
+			t.Errorf("no partial message should be dropped for a refused chunk, got %q", items)
 		}
-	}
-	if left != 1 {
-		t.Errorf("one partial message should be dropped, %d of 2 left", left)
 	}
 }
 

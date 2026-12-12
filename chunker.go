@@ -258,8 +258,9 @@ func (chunk *Chunk) DeleteItems(items []string) (deleted, failed int) {
 // EvictOldest deletes the partial message that expires first, apart from
 // keep, and its chunk files.  The stamp is a day: among equal ones it takes
 // the message missing the most chunks, so one that is nearly complete
-// stays.  It returns false if there is none.
-func (chunk *Chunk) EvictOldest(keep []byte) bool {
+// stays.  It deletes nothing and returns false if there is none, or if that
+// message has fewer than need chunk files.
+func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
 	var oldKey []byte
 	var oldStamp string
 	var oldItems []string
@@ -277,7 +278,7 @@ func (chunk *Chunk) EvictOldest(keep []byte) bool {
 		}
 	}
 	iter.Release()
-	if oldKey == nil {
+	if oldKey == nil || len(oldItems)-oldEmpty < need {
 		return false
 	}
 	for _, item := range oldItems {
