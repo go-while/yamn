@@ -37,6 +37,7 @@ func refreshKeyring(force bool) {
 	if !cfg.Urls.Fetch && !force {
 		return
 	}
+	defer lockKeyState()()
 	fetch := func(url, filename string, validate func([]byte) error, keys []minisign.PublicKey) {
 		if url == "" {
 			return

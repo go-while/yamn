@@ -38,7 +38,9 @@ func pingersFetched() (newest time.Time) {
 // importPubring imports the public keyring and logs what key pinning
 // found.  A remailer that runs for days logs each warning once a day.
 func importPubring() error {
+	unlock := lockKeyState()
 	err := Pubring.ImportPubring()
+	unlock()
 	now := time.Now()
 	for _, e := range Pubring.PinEvents() {
 		// Routine events (first seen, normal rotations) are only
@@ -54,6 +56,7 @@ func importPubring() error {
 
 // pinCommand runs --pins, --pin-accept or --pin-reject.
 func pinCommand() error {
+	defer lockKeyState()()
 	pins, err := keymgr.LoadPins(cfg.Files.Keypins)
 	if err != nil {
 		return err
