@@ -128,71 +128,39 @@ func TestPartialChunkLimitOrphans(t *testing.T) {
 	}
 }
 
-// TestEvictMostIncomplete checks that among messages of the same day the
-// one missing the most chunks is dropped.
-func TestEvictMostIncomplete(t *testing.T) {
-	setupChunkDb(t)
-	cfg.Remailer.ChunkLimit = 3
-	a1, a2, b1, c1 := testFinal(1, 3), testFinal(2, 3), testFinal(1, 3), testFinal(1, 3)
-	a2.messageID = a1.messageID
-	for _, f := range []*slotFinal{a1, a2, b1} {
-		if err := smtpMethod([]byte("chunk"), f); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := smtpMethod([]byte("chunk"), c1); err != nil {
-		t.Fatal(err)
-	}
-	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 1 {
-		t.Errorf("the nearly complete message should stay, got %q", items)
-	}
-	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 3 {
-		t.Errorf("the message missing the most chunks should be dropped, got %q", items)
-	}
-}
-
-// TestEvict1Of2DoesNotPinLargeMessage checks that same-day eviction compares
-// stored chunk count and oldest chunk mtime rather than missing chunk count,
-// so older 1-of-2 partials cannot pin a newer 1-of-5 partial message (Y-F1).
-func TestEvict1Of2DoesNotPinLargeMessage(t *testing.T) {
+// TestEvictFirstArrived checks that among messages of the same day the one
+// that arrived first is dropped, however many chunks it has, so messages
+// with more chunks stored than a new one can't push it out.
+func TestEvictFirstArrived(t *testing.T) {
 	pool := setupChunkDb(t)
 	cfg.Remailer.ChunkLimit = 3
-	small := []*slotFinal{testFinal(1, 2), testFinal(1, 2), testFinal(1, 2)}
-	for _, f := range small {
+	a1, a2, b1 := testFinal(1, 3), testFinal(2, 3), testFinal(1, 3)
+	a2.messageID = a1.messageID
+	for _, f := range []*slotFinal{a1, a2} {
 		if err := smtpMethod([]byte("chunk"), f); err != nil {
 			t.Fatal(err)
 		}
 	}
-	entries, err := os.ReadDir(pool)
+	files, err := filepath.Glob(filepath.Join(pool, "p*"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := time.Now().Add(-10 * time.Second)
-	for _, e := range entries {
-		if len(e.Name()) > 0 && e.Name()[0] == 'p' {
-			if err := os.Chtimes(filepath.Join(pool, e.Name()), old, old); err != nil {
-				t.Fatal(err)
-			}
+	for _, f := range files {
+		if err := os.Chtimes(f, old, old); err != nil {
+			t.Fatal(err)
 		}
 	}
-	legit := testFinal(1, 5)
-	if err := smtpMethod([]byte("chunk"), legit); err != nil {
-		t.Fatal(err)
-	}
-	if err := smtpMethod([]byte("chunk"), testFinal(1, 2)); err != nil {
-		t.Fatal(err)
-	}
-	if items := ChunkDb.Get(legit.getMessageID(), 5); countEmpty(items) != 4 {
-		t.Errorf("newer 1-of-5 message should stay, got %q", items)
-	}
-	evicted := 0
-	for _, f := range small {
-		if items := ChunkDb.Get(f.getMessageID(), 2); countEmpty(items) == 2 {
-			evicted++
+	for _, f := range []*slotFinal{b1, testFinal(1, 3)} {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if evicted == 0 {
-		t.Errorf("expected an older 1-of-2 partial to be evicted")
+	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 3 {
+		t.Errorf("the message that arrived first should be dropped, got %q", items)
+	}
+	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 2 {
+		t.Errorf("the newer message should stay, got %q", items)
 	}
 }
 

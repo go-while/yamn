@@ -1370,11 +1370,11 @@ go-echolot. Each status line names the tests that came with the fix.
   reading; not shown by a run.
 - **Status:** fixed in `d3b3244`, `67ed831`, `7e699d0` (branch
   `fix/71-chunk-evict`, #99). At the limit one other partial message
-  makes room: the one that expires first, and of those the one missing
-  the most chunks; only if that brings the count under the limit, so
+  makes room: the one that expires first, and of those the one that
+  arrived first (#102); only if that brings the count under the limit, so
   chunk files without a record cost no message. Tests:
   `TestPartialChunkLimit`, `TestPartialChunkLimitOrphans`,
-  `TestEvictMostIncomplete`.
+  `TestEvictFirstArrived`.
 
 ### Y-72: Pin and signature state files aren't locked
 

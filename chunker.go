@@ -255,57 +255,56 @@ func (chunk *Chunk) DeleteItems(items []string) (deleted, failed int) {
 	return
 }
 
-// EvictOldest deletes the partial message that expires first, apart from
-// keep, and its chunk files.  The stamp is a day: among equal ones it takes
-// the message with the fewest stored chunks (skipping records with none),
-// breaking ties by the oldest chunk file modification time.  It deletes
-// nothing and returns false if there is none, or if that message has fewer
-// than need chunk files.
+// firstArrival returns the modification time of the oldest chunk file in
+// items, or the zero time if there is none.
+func firstArrival(items []string) (first time.Time) {
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		fi, err := os.Stat(path.Join(cfg.Files.Pooldir, item))
+		if err != nil {
+			continue
+		}
+		if first.IsZero() || fi.ModTime().Before(first) {
+			first = fi.ModTime()
+		}
+	}
+	return
+}
+
+// EvictOldest deletes the partial message that arrived first, apart from
+// keep, and its chunk files.  The stamp is a day: among equal ones the
+// oldest chunk file decides.  How many chunks a message has or misses
+// doesn't count, as a sender chooses both.  It deletes nothing and returns
+// false if there is none, or if that message has fewer than need chunk
+// files.
 func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
 	var oldKey []byte
 	var oldStamp string
 	var oldItems []string
-	var oldReceived int
-	var oldMtime time.Time
-	oldestMtime := func(items []string) time.Time {
-		var oldest time.Time
-		for _, item := range items {
-			if item == "" {
-				continue
-			}
-			fi, err := os.Stat(path.Join(cfg.Files.Pooldir, item))
-			if err != nil {
-				continue
-			}
-			if oldest.IsZero() || fi.ModTime().Before(oldest) {
-				oldest = fi.ModTime()
-			}
-		}
-		return oldest
-	}
+	var oldTime time.Time
 	iter := chunk.db.NewIterator(nil, nil)
 	for iter.Next() {
 		if bytes.Equal(iter.Key(), keep) {
 			continue
 		}
 		stamp, items := chunkItems(iter.Value())
-		received := len(items) - countEmpty(items)
-		if received == 0 {
+		if oldKey != nil && stamp > oldStamp {
 			continue
 		}
-		if oldKey == nil || stamp < oldStamp || stamp == oldStamp && received < oldReceived {
+		arrived := firstArrival(items)
+		if arrived.IsZero() {
+			// No chunk file, so dropping it would free nothing
+			continue
+		}
+		if oldKey == nil || stamp < oldStamp || arrived.Before(oldTime) {
 			oldKey = append([]byte(nil), iter.Key()...)
-			oldStamp, oldItems, oldReceived = stamp, items, received
-			oldMtime = oldestMtime(items)
-		} else if stamp == oldStamp && received == oldReceived {
-			if mtime := oldestMtime(items); mtime.Before(oldMtime) {
-				oldKey = append([]byte(nil), iter.Key()...)
-				oldStamp, oldItems, oldReceived, oldMtime = stamp, items, received, mtime
-			}
+			oldStamp, oldItems, oldTime = stamp, items, arrived
 		}
 	}
 	iter.Release()
-	if oldKey == nil || oldReceived < need {
+	if oldKey == nil || len(oldItems)-countEmpty(oldItems) < need {
 		return false
 	}
 	for _, item := range oldItems {
