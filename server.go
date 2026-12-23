@@ -918,16 +918,18 @@ func remailerFoo(subject, from string) (err error) {
 		log.Infof("Unable to build the remailer-* reply: %s", err)
 		return
 	}
-	// Count the reply before it's sent.  Its address may belong to a mail
-	// server that never answers, and each request would cost a send.
-	if err := fooReplies.record(sender); err != nil {
-		log.Warnf("Saving the remailer-* reply limit: %s", err)
-	}
 	// The reply is sent from the pool, so a slow mail server can't hold up
 	// the processing of incoming mail.
 	if err = writeReplyToPool(msg); err != nil {
 		log.Tracef("unable to pool the reply to %q", subject)
 		err = fmt.Errorf("unable to pool the remailer-* reply: %w", err)
+		return
+	}
+	// Count the reply only after it's pooled, before it's sent.  Its address
+	// may belong to a mail server that never answers, and each request would
+	// cost a send.
+	if rerr := fooReplies.record(sender); rerr != nil {
+		log.Warnf("Saving the remailer-* reply limit: %s", rerr)
 	}
 	return
 }
