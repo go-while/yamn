@@ -151,6 +151,51 @@ func TestEvictMostIncomplete(t *testing.T) {
 	}
 }
 
+// TestEvict1Of2DoesNotPinLargeMessage checks that same-day eviction compares
+// stored chunk count and oldest chunk mtime rather than missing chunk count,
+// so older 1-of-2 partials cannot pin a newer 1-of-5 partial message (Y-F1).
+func TestEvict1Of2DoesNotPinLargeMessage(t *testing.T) {
+	pool := setupChunkDb(t)
+	cfg.Remailer.ChunkLimit = 3
+	small := []*slotFinal{testFinal(1, 2), testFinal(1, 2), testFinal(1, 2)}
+	for _, f := range small {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := os.ReadDir(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-10 * time.Second)
+	for _, e := range entries {
+		if len(e.Name()) > 0 && e.Name()[0] == 'p' {
+			if err := os.Chtimes(filepath.Join(pool, e.Name()), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	legit := testFinal(1, 5)
+	if err := smtpMethod([]byte("chunk"), legit); err != nil {
+		t.Fatal(err)
+	}
+	if err := smtpMethod([]byte("chunk"), testFinal(1, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if items := ChunkDb.Get(legit.getMessageID(), 5); countEmpty(items) != 4 {
+		t.Errorf("newer 1-of-5 message should stay, got %q", items)
+	}
+	evicted := 0
+	for _, f := range small {
+		if items := ChunkDb.Get(f.getMessageID(), 2); countEmpty(items) == 2 {
+			evicted++
+		}
+	}
+	if evicted == 0 {
+		t.Errorf("expected an older 1-of-2 partial to be evicted")
+	}
+}
+
 // TestPartialChunkLimitNothingToDrop checks that a chunk is still refused
 // when the stored chunks belong to no other message.
 func TestPartialChunkLimitNothingToDrop(t *testing.T) {

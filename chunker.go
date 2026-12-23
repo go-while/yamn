@@ -257,28 +257,55 @@ func (chunk *Chunk) DeleteItems(items []string) (deleted, failed int) {
 
 // EvictOldest deletes the partial message that expires first, apart from
 // keep, and its chunk files.  The stamp is a day: among equal ones it takes
-// the message missing the most chunks, so one that is nearly complete
-// stays.  It deletes nothing and returns false if there is none, or if that
-// message has fewer than need chunk files.
+// the message with the fewest stored chunks (skipping records with none),
+// breaking ties by the oldest chunk file modification time.  It deletes
+// nothing and returns false if there is none, or if that message has fewer
+// than need chunk files.
 func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
 	var oldKey []byte
 	var oldStamp string
 	var oldItems []string
-	oldEmpty := 0
+	var oldReceived int
+	var oldMtime time.Time
+	oldestMtime := func(items []string) time.Time {
+		var oldest time.Time
+		for _, item := range items {
+			if item == "" {
+				continue
+			}
+			fi, err := os.Stat(path.Join(cfg.Files.Pooldir, item))
+			if err != nil {
+				continue
+			}
+			if oldest.IsZero() || fi.ModTime().Before(oldest) {
+				oldest = fi.ModTime()
+			}
+		}
+		return oldest
+	}
 	iter := chunk.db.NewIterator(nil, nil)
 	for iter.Next() {
 		if bytes.Equal(iter.Key(), keep) {
 			continue
 		}
 		stamp, items := chunkItems(iter.Value())
-		empty := countEmpty(items)
-		if oldKey == nil || stamp < oldStamp || stamp == oldStamp && empty > oldEmpty {
+		received := len(items) - countEmpty(items)
+		if received == 0 {
+			continue
+		}
+		if oldKey == nil || stamp < oldStamp || stamp == oldStamp && received < oldReceived {
 			oldKey = append([]byte(nil), iter.Key()...)
-			oldStamp, oldItems, oldEmpty = stamp, items, empty
+			oldStamp, oldItems, oldReceived = stamp, items, received
+			oldMtime = oldestMtime(items)
+		} else if stamp == oldStamp && received == oldReceived {
+			if mtime := oldestMtime(items); mtime.Before(oldMtime) {
+				oldKey = append([]byte(nil), iter.Key()...)
+				oldStamp, oldItems, oldReceived, oldMtime = stamp, items, received, mtime
+			}
 		}
 	}
 	iter.Release()
-	if oldKey == nil || len(oldItems)-oldEmpty < need {
+	if oldKey == nil || oldReceived < need {
 		return false
 	}
 	for _, item := range oldItems {
