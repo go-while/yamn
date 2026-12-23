@@ -953,7 +953,10 @@ func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string
 			cfg.Mail.Password,
 			cfg.Mail.SMTPRelay,
 		)
-		if isOnion(relay) {
+		// net/smtp's PlainAuth only permits plaintext auth to "localhost",
+		// "127.0.0.1", or "::1"; wrap it for .onion relays and other
+		// loopback addresses (e.g. 127.0.0.2 in 127.0.0.0/8).
+		if isOnion(relay) || isLoopbackHost(relay) {
 			auth = onionAuth{auth}
 		}
 		if err = client.Auth(auth); err != nil {
