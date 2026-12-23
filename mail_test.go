@@ -326,6 +326,75 @@ func TestSmtpSendRequireTLSWithoutUseTLS(t *testing.T) {
 	}
 }
 
+// TestSmtpSendLoopbackAuthPlaintext checks that smtpSend permits plaintext
+// AUTH PLAIN to any loopback relay address, not just localhost/127.0.0.1/::1
+// (Y-F3).
+func TestSmtpSendLoopbackAuthPlaintext(t *testing.T) {
+	setupTestConfig(t)
+	cfg.Mail.SMTPRelay = "127.0.0.2"
+	cfg.Mail.Username = "u"
+	cfg.Mail.Password = "p"
+	cfg.Mail.UseTLS = false
+	cfg.Mail.RequireTLS = false
+
+	c, s := net.Pipe()
+	t.Cleanup(func() {
+		c.Close()
+		s.Close()
+	})
+	oldDial := smtpDial
+	smtpDial = func(string, string) (net.Conn, error) { return c, nil }
+	t.Cleanup(func() { smtpDial = oldDial })
+
+	var gotAuthPlain bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer s.Close()
+		tp := textproto.NewConn(s)
+		if err := tp.PrintfLine("220 fake ESMTP"); err != nil {
+			return
+		}
+		for {
+			line, err := tp.ReadLine()
+			if err != nil {
+				return
+			}
+			cmd := strings.ToUpper(line)
+			switch {
+			case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
+				tp.PrintfLine("250-fake")
+				tp.PrintfLine("250 AUTH PLAIN")
+			case strings.HasPrefix(cmd, "AUTH PLAIN"):
+				gotAuthPlain = true
+				tp.PrintfLine("235 Authenticated")
+			case strings.HasPrefix(cmd, "MAIL"), strings.HasPrefix(cmd, "RCPT"):
+				tp.PrintfLine("250 OK")
+			case cmd == "DATA":
+				tp.PrintfLine("354 Go ahead")
+				if _, err := tp.ReadDotBytes(); err != nil {
+					return
+				}
+				tp.PrintfLine("250 Queued")
+			case cmd == "QUIT":
+				tp.PrintfLine("221 Bye")
+				return
+			default:
+				tp.PrintfLine("502 Not implemented")
+			}
+		}
+	}()
+
+	_, err := smtpSend("127.0.0.2", "25", false, []byte("Subject: test\n\nbody\n"), []string{"rcpt@example.invalid"})
+	<-done
+	if err != nil {
+		t.Fatalf("smtpSend failed: %v", err)
+	}
+	if !gotAuthPlain {
+		t.Error("expected mock server to receive AUTH PLAIN")
+	}
+}
+
 // TestSmtpSendHello checks the EHLO name: message_domain, else the domain
 // of remailer.address, never net/smtp's "localhost".
 func TestSmtpSendHello(t *testing.T) {
