@@ -128,26 +128,39 @@ func TestPartialChunkLimitOrphans(t *testing.T) {
 	}
 }
 
-// TestEvictMostIncomplete checks that among messages of the same day the
-// one missing the most chunks is dropped.
-func TestEvictMostIncomplete(t *testing.T) {
-	setupChunkDb(t)
+// TestEvictFirstArrived checks that among messages of the same day the one
+// that arrived first is dropped, however many chunks it has, so messages
+// with more chunks stored than a new one can't push it out.
+func TestEvictFirstArrived(t *testing.T) {
+	pool := setupChunkDb(t)
 	cfg.Remailer.ChunkLimit = 3
-	a1, a2, b1, c1 := testFinal(1, 3), testFinal(2, 3), testFinal(1, 3), testFinal(1, 3)
+	a1, a2, b1 := testFinal(1, 3), testFinal(2, 3), testFinal(1, 3)
 	a2.messageID = a1.messageID
-	for _, f := range []*slotFinal{a1, a2, b1} {
+	for _, f := range []*slotFinal{a1, a2} {
 		if err := smtpMethod([]byte("chunk"), f); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := smtpMethod([]byte("chunk"), c1); err != nil {
+	files, err := filepath.Glob(filepath.Join(pool, "p*"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 1 {
-		t.Errorf("the nearly complete message should stay, got %q", items)
+	old := time.Now().Add(-10 * time.Second)
+	for _, f := range files {
+		if err := os.Chtimes(f, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 3 {
-		t.Errorf("the message missing the most chunks should be dropped, got %q", items)
+	for _, f := range []*slotFinal{b1, testFinal(1, 3)} {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 3 {
+		t.Errorf("the message that arrived first should be dropped, got %q", items)
+	}
+	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 2 {
+		t.Errorf("the newer message should stay, got %q", items)
 	}
 }
 
@@ -161,5 +174,27 @@ func TestPartialChunkLimitNothingToDrop(t *testing.T) {
 	}
 	if err := smtpMethod([]byte("chunk"), testFinal(1, 3)); err == nil {
 		t.Error("a chunk beyond chunk_limit should be refused when nothing can be dropped")
+	}
+}
+
+// A recorded chunk whose file is gone frees nothing.
+func TestEvictCountsExistingFiles(t *testing.T) {
+	pool := setupChunkDb(t)
+	a1, a2 := testFinal(1, 3), testFinal(2, 3)
+	a2.messageID = a1.messageID
+	for _, f := range []*slotFinal{a1, a2} {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := ChunkDb.Get(a1.getMessageID(), 3)
+	if err := os.Remove(filepath.Join(pool, items[0])); err != nil {
+		t.Fatal(err)
+	}
+	if ChunkDb.EvictOldest(nil, 2) {
+		t.Error("one file is left, two can't be freed")
+	}
+	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 1 {
+		t.Errorf("the record should stay, got %q", items)
 	}
 }
