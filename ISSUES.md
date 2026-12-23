@@ -1456,9 +1456,11 @@ Each status line names the tests that came with the fix.
 ### Y-76: SMTP AUTH fails on most loopback addresses
 
 - **Where:** `mail.go` (`smtpSend`).
-- **Impact:** STARTTLS is not required for any loopback relay, but Go's
+- **Impact:** unless `require_tls` is set, a loopback relay needs no
+  STARTTLS, but Go's
   `PlainAuth` sends a password without TLS only to `localhost`, `127.0.0.1`
-  and `::1`. With `smtp_relay: 127.0.0.2` and a login, every send failed.
+  and `::1`. With `smtp_relay: 127.0.0.2`, a login and no STARTTLS, every
+  send failed.
 - **Fix:** allow the login for every loopback relay.
 - **Fields:** harm: delivery fails; who: the operator's own configuration;
   conditions: a login, no STARTTLS, a loopback address other than these
