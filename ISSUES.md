@@ -12,7 +12,8 @@ reviews of `master` at `ea98ade` (2026-11-23), each checked in the code
 before it was listed; they also reopened Y-48. Y-61 comes from the review
 of the Y-59 fix. Y-66 and Y-68 to Y-72 come from outside reviews
 (Gemini, 2026-12-11), Y-67 from those of 2026-11-23; Y-73 was found by
-go-echolot. Each status line names the tests that came with the fix.
+go-echolot, and Y-74 to Y-76 come from an outside review (2026-12-23).
+Each status line names the tests that came with the fix.
 
 | ID | Severity | Summary | Status |
 |---|---|---|---|
@@ -89,6 +90,9 @@ go-echolot. Each status line names the tests that came with the fix.
 | [Y-71](#y-71-partial-chunks-can-block-multi-chunk-mail-at-an-exit) | Low | Partial chunks can block multi-chunk mail at an exit | fixed (`d3b3244`, #99) |
 | [Y-72](#y-72-pin-and-signature-state-files-arent-locked) | Low | Pin and signature state files aren't locked | fixed (`59513be`, #100) |
 | [Y-73](#y-73-downloads-fail-from-servers-that-reject-go-1275s-tls-key-shares) | Low | Downloads fail from servers that reject Go 1.27.5's TLS key shares | fixed (`752fca8`, #97) |
+| [Y-74](#y-74-new-partial-messages-can-push-out-larger-or-older-ones) | Low | New partial messages can push out larger or older ones | fixed (`30ed32c`, `1777841`, #102) |
+| [Y-75](#y-75-refused-remailer--replies-use-up-the-daily-limits) | Low | Refused remailer-* replies use up the daily limits | fixed (`e751fc3`, #103) |
+| [Y-76](#y-76-smtp-auth-fails-on-most-loopback-addresses) | Low | SMTP AUTH fails on most loopback addresses | fixed (`be05e5a`, #104) |
 
 ---
 
@@ -1417,6 +1421,53 @@ go-echolot. Each status line names the tests that came with the fix.
   test VM with Go 1.27.5.
 - **Status:** fixed in `752fca8` (branch `fix/73-x25519-keyshare`, #97).
   Test: `TestDownloadX25519KeyShare`. Not tested against the live server.
+
+### Y-74: New partial messages can push out larger or older ones
+
+- **Where:** `chunker.go` (`EvictOldest`, added for Y-71).
+- **Impact:** at `chunk_limit`, among messages of the same day the one with
+  the most empty slots was dropped. A 1-of-2 message has only one, so a
+  pool full of them made every newer message of three or more chunks the
+  one to drop, and that message never arrived.
+- **Fix:** drop the message whose oldest chunk file is oldest; chunk counts
+  don't matter. A flood of new chunks still pushes older messages out.
+- **Fields:** harm: data loss; who: any sender; conditions: an exit at
+  `chunk_limit`; verdict: fix soon.
+- **Found:** outside review (2026-12-23, Y-F1), confirmed by reading. Its
+  first fix counted stored chunks instead, which the council review showed
+  to be easy to get around.
+- **Status:** fixed in `30ed32c`, `1777841` (branch `fix/74-chunk-evict`,
+  #102). Test: `TestEvictFirstArrived`.
+
+### Y-75: Refused remailer-* replies use up the daily limits
+
+- **Where:** `server.go` (`remailerFoo`).
+- **Impact:** a reply was counted before it was pooled, and the pool
+  refuses replies while 32 wait there. Forged requests could use up the
+  daily limits without any reply being queued, and requesters whose reply
+  was refused were locked out until the next day.
+- **Fix:** count the reply only after it is pooled.
+- **Fields:** harm: DoS of remailer-* replies; who: any sender; conditions:
+  default; verdict: fix soon.
+- **Found:** outside review (2026-12-23, Y-F2), confirmed by reading.
+- **Status:** fixed in `e751fc3` (branch `fix/75-reply-record-order`,
+  #103). Test: `TestReplyPoolCapDoesNotBurnQuota`.
+
+### Y-76: SMTP AUTH fails on most loopback addresses
+
+- **Where:** `mail.go` (`smtpSend`).
+- **Impact:** unless `require_tls` is set, a loopback relay needs no
+  STARTTLS, but Go's
+  `PlainAuth` sends a password without TLS only to `localhost`, `127.0.0.1`
+  and `::1`. With `smtp_relay: 127.0.0.2`, a login and no STARTTLS, every
+  send failed.
+- **Fix:** allow the login for every loopback relay.
+- **Fields:** harm: delivery fails; who: the operator's own configuration;
+  conditions: a login, no STARTTLS, a loopback address other than these
+  three; verdict: issue list only.
+- **Found:** outside review (2026-12-23, Y-F3), confirmed by reading.
+- **Status:** fixed in `be05e5a` (branch `fix/76-loopback-auth`, #104).
+  Test: `TestSmtpSendLoopbackAuthPlaintext`.
 
 ## Info
 
