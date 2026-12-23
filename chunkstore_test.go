@@ -176,3 +176,25 @@ func TestPartialChunkLimitNothingToDrop(t *testing.T) {
 		t.Error("a chunk beyond chunk_limit should be refused when nothing can be dropped")
 	}
 }
+
+// A recorded chunk whose file is gone frees nothing.
+func TestEvictCountsExistingFiles(t *testing.T) {
+	pool := setupChunkDb(t)
+	a1, a2 := testFinal(1, 3), testFinal(2, 3)
+	a2.messageID = a1.messageID
+	for _, f := range []*slotFinal{a1, a2} {
+		if err := smtpMethod([]byte("chunk"), f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := ChunkDb.Get(a1.getMessageID(), 3)
+	if err := os.Remove(filepath.Join(pool, items[0])); err != nil {
+		t.Fatal(err)
+	}
+	if ChunkDb.EvictOldest(nil, 2) {
+		t.Error("one file is left, two can't be freed")
+	}
+	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 1 {
+		t.Errorf("the record should stay, got %q", items)
+	}
+}

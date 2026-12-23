@@ -256,8 +256,8 @@ func (chunk *Chunk) DeleteItems(items []string) (deleted, failed int) {
 }
 
 // firstArrival returns the modification time of the oldest chunk file in
-// items, or the zero time if there is none.
-func firstArrival(items []string) (first time.Time) {
+// items, or the zero time if there is none, and the number of files found.
+func firstArrival(items []string) (first time.Time, n int) {
 	for _, item := range items {
 		if item == "" {
 			continue
@@ -266,6 +266,7 @@ func firstArrival(items []string) (first time.Time) {
 		if err != nil {
 			continue
 		}
+		n++
 		if first.IsZero() || fi.ModTime().Before(first) {
 			first = fi.ModTime()
 		}
@@ -284,6 +285,7 @@ func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
 	var oldStamp string
 	var oldItems []string
 	var oldTime time.Time
+	var oldFiles int
 	iter := chunk.db.NewIterator(nil, nil)
 	for iter.Next() {
 		if bytes.Equal(iter.Key(), keep) {
@@ -293,18 +295,18 @@ func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
 		if oldKey != nil && stamp > oldStamp {
 			continue
 		}
-		arrived := firstArrival(items)
+		arrived, files := firstArrival(items)
 		if arrived.IsZero() {
 			// No chunk file, so dropping it would free nothing
 			continue
 		}
 		if oldKey == nil || stamp < oldStamp || arrived.Before(oldTime) {
 			oldKey = append([]byte(nil), iter.Key()...)
-			oldStamp, oldItems, oldTime = stamp, items, arrived
+			oldStamp, oldItems, oldTime, oldFiles = stamp, items, arrived, files
 		}
 	}
 	iter.Release()
-	if oldKey == nil || len(oldItems)-countEmpty(oldItems) < need {
+	if oldKey == nil || oldFiles < need {
 		return false
 	}
 	for _, item := range oldItems {
