@@ -46,12 +46,15 @@ func fakeNNTP(t *testing.T, final *string) (string, chan string) {
 					if err != nil {
 						break
 					}
+					// Read before the test gets the article: it then
+					// changes the reply.
+					answer := *final
 					got <- string(b)
-					if *final == "" {
+					if answer == "" {
 						c.Close()
 						continue
 					}
-					c.PrintfLine("%s", *final)
+					c.PrintfLine("%s", answer)
 				default:
 					c.PrintfLine("500 what")
 				}
