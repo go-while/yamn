@@ -69,6 +69,8 @@ files:
     # The newest pinger signature accepted for each pinger key and file, so
     # an older signed file can't be served again. Written by yamn.
     sigstate: sigstate.json
+    # Number of news articles posted today
+    news_count: news-count
 
 # Where yamn downloads the public keyring and stats from. A download only
 # replaces the local file if it looks valid.
@@ -192,6 +194,24 @@ mail:
     # Most recipients (To, Cc and Bcc, after the block list) an exit mails a
     # message to. A message with more is not delivered. 0 means no limit.
     max_recipients: 10
+
+# News posting by an exit (off without a server). A message with a Newsgroups
+# header and no To, Cc or Bcc address is posted over NNTP.
+news:
+    # host:port, e.g. news.example.net:563; a .onion host goes through
+    # mail.tor_socks
+    server: ""
+    tls: true
+    username: ""
+    password: ""
+    # Groups that may be posted to, e.g. ["alt.privacy.*", "alt.test",
+    # "!alt.binaries.*"]. The last match decides; none means no group.
+    groups: []
+    # Most groups per article, largest article in kB and most articles a day;
+    # 0 means no limit
+    max_crossposts: 3
+    max_size: 32
+    max_per_day: 100
 
 # How a client (or a remailer sending dummies) picks random remailers.
 stats:

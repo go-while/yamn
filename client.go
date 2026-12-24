@@ -68,10 +68,10 @@ func readMessage(r io.Reader, name string) []byte {
 	if flag.Subject != "" {
 		msg.Header["Subject"] = []string{flag.Subject}
 	}
-	// The exit only sends to To, Cc and Bcc addresses and drops a message
-	// without any, so it isn't sent at all.
-	if !hasRecipient(msg.Header) {
-		fmt.Fprintf(os.Stderr, "%s: No recipient: the message needs a To, Cc or Bcc address\n", name)
+	// The exit only sends to To, Cc and Bcc addresses, or posts to
+	// Newsgroups, and drops a message without any, so it isn't sent at all.
+	if !hasRecipient(msg.Header) && msg.Header.Get("Newsgroups") == "" {
+		fmt.Fprintf(os.Stderr, "%s: No recipient: the message needs a To, Cc, Bcc or Newsgroups header\n", name)
 		os.Exit(1)
 	}
 	if !flag.KeepHeaders {

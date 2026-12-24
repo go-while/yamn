@@ -339,6 +339,40 @@ one anonymous message can't be fanned out to hundreds of addresses.  The limit
 is announced in the
 .B remailer-conf
 reply.
+.SS News posting
+An exit with
+.B news.server
+set posts a message that has a
+.B Newsgroups
+header and no To, Cc or Bcc address to that server over NNTP, with TLS unless
+.B news.tls
+is false.  A message with mail recipients is mailed as before.  Every group in
+.B Newsgroups
+and
+.B Followup-To
+must be allowed by
+.BR news.groups ,
+a list of patterns such as
+.IR alt.privacy.* ,
+where a leading
+.I !
+forbids and the last match decides.  A message with a group that isn't
+allowed, with more than
+.B news.max_crossposts
+groups (default 3) or larger than
+.B news.max_size
+(default 32 kB) is not posted.  Control, Supersedes, Approved and similar
+headers are removed, and a subject starting with
+.I cmsg
+is refused.  After
+.B news.max_per_day
+articles (default 100, days in UTC) the rest wait in the pool for the next
+day, until
+.BR pool.max_age .
+The limits are announced in the
+.B remailer-conf
+reply.  Keyrings don't say which exits post, so the sender picks such an exit
+as the last remailer of the chain.
 .SS Keys the pingers publish
 Pingers collect remailer keys by unsigned mail, so a forged
 .B remailer-key

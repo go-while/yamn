@@ -1,0 +1,162 @@
+package main
+
+import (
+	"bufio"
+	"net"
+	"net/textproto"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeNNTP serves one POST per connection and answers it with final.  It
+// returns the address and the articles it got.
+func fakeNNTP(t *testing.T, final *string) (string, chan string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	got := make(chan string, 10)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c := textproto.NewConn(conn)
+			c.PrintfLine("201 no posting yet")
+			for {
+				line, err := c.ReadLine()
+				if err != nil {
+					break
+				}
+				switch {
+				case strings.HasPrefix(line, "AUTHINFO USER "):
+					c.PrintfLine("381 password")
+				case line == "AUTHINFO PASS secret":
+					c.PrintfLine("281 ok")
+				case line == "POST":
+					c.PrintfLine("340 send it")
+					b, err := c.ReadDotBytes()
+					if err != nil {
+						break
+					}
+					got <- string(b)
+					c.PrintfLine("%s", *final)
+				default:
+					c.PrintfLine("500 what")
+				}
+			}
+			c.Close()
+		}
+	}()
+	return ln.Addr().String(), got
+}
+
+func setupNews(t *testing.T, final *string) chan string {
+	t.Helper()
+	setupTestConfig(t)
+	addr, got := fakeNNTP(t, final)
+	cfg.News.Server = addr
+	cfg.News.TLS = false
+	cfg.News.Username, cfg.News.Password = "poster", "secret"
+	cfg.News.Groups = []string{"alt.*", "!alt.binaries.*"}
+	cfg.News.MaxCrossposts = 2
+	return got
+}
+
+// postFile runs mailPoolFile on a pool file holding msg.
+func postFile(t *testing.T, msg string) (bool, error) {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "m1")
+	if err := os.WriteFile(name, []byte(msg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return mailPoolFile(name)
+}
+
+func TestNewsPost(t *testing.T) {
+	final := "240 posted"
+	got := setupNews(t, &final)
+	cfg.Mail.AllowHeaders = []string{"Control", "Approved"}
+	msg := "Newsgroups: alt.test, alt.privacy.anon-server\nSubject: hi\n" +
+		"Control: cancel <x@y>\nApproved: me@example.org\n\nbody\n.\nend\n"
+	var ids []string
+	for range 2 {
+		del, err := postFile(t, msg)
+		if err != nil || !del {
+			t.Fatalf("del=%v err=%v", del, err)
+		}
+		h, err := textproto.NewReader(bufio.NewReader(strings.NewReader(<-got))).ReadMIMEHeader()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := h.Get("Newsgroups"); g != "alt.test,alt.privacy.anon-server" {
+			t.Errorf("Newsgroups: %q", g)
+		}
+		if h.Get("From") == "" || h.Get("Date") == "" || h.Get("Control") != "" || h.Get("Approved") != "" {
+			t.Errorf("headers: %v", h)
+		}
+		ids = append(ids, h.Get("Message-Id"))
+	}
+	if ids[0] == "" || ids[0] != ids[1] {
+		t.Errorf("a retry needs the same Message-ID: %q", ids)
+	}
+}
+
+func TestNewsRefused(t *testing.T) {
+	final := "240 posted"
+	got := setupNews(t, &final)
+	cfg.News.MaxSize = 1
+	for name, msg := range map[string]string{
+		"group":       "Newsgroups: comp.lang.go\n\nx\n",
+		"one of two":  "Newsgroups: alt.test,alt.binaries.x\n\nx\n",
+		"crossposts":  "Newsgroups: alt.a,alt.b,alt.c\n\nx\n",
+		"followup":    "Newsgroups: alt.a\nFollowup-To: comp.lang.go\n\nx\n",
+		"two headers": "Newsgroups: alt.a\nNewsgroups: alt.b\n\nx\n",
+		"cmsg":        "Newsgroups: alt.a\nSubject: cmsg cancel <x@y>\n\nx\n",
+		"size":        "Newsgroups: alt.a\n\n" + strings.Repeat("x", 2000) + "\n",
+	} {
+		if del, err := postFile(t, msg); err == nil || !del {
+			t.Errorf("%s: del=%v err=%v", name, del, err)
+		}
+	}
+	if len(got) != 0 {
+		t.Errorf("%d refused articles reached the server", len(got))
+	}
+}
+
+func TestNewsErrorsAndDailyLimit(t *testing.T) {
+	final := "436 try later"
+	got := setupNews(t, &final)
+	cfg.News.MaxPerDay = 1
+	msg := "Newsgroups: alt.test\n\nx\n"
+	if del, err := postFile(t, msg); err == nil || del {
+		t.Fatalf("temporary error: del=%v err=%v", del, err)
+	}
+	<-got
+	final = "441 rejected"
+	if del, err := postFile(t, msg); err == nil || !del {
+		t.Fatalf("rejection: del=%v err=%v", del, err)
+	}
+	<-got
+	// Neither failure counts.
+	final = "240 posted"
+	if del, err := postFile(t, msg); err != nil || !del {
+		t.Fatalf("post: del=%v err=%v", del, err)
+	}
+	<-got
+	// Over the limit the pool run keeps the file.
+	cfg.Files.Pooldir = t.TempDir()
+	name := filepath.Join(cfg.Files.Pooldir, "m2")
+	if err := os.WriteFile(name, []byte(msg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	emailPoolFile("m2")
+	if _, err := os.Stat(name); err != nil || len(got) != 0 {
+		t.Errorf("over the limit the file waits: err=%v, %d posted", err, len(got))
+	}
+}
