@@ -10,7 +10,8 @@ import (
 	"testing"
 )
 
-// fakeNNTP serves one POST per connection and answers it with final.  It
+// fakeNNTP serves POSTs, as a server in transit mode until MODE READER, and
+// answers them with final.  It
 // returns the address and the articles it got.
 func fakeNNTP(t *testing.T, final *string) (string, chan string) {
 	t.Helper()
@@ -28,12 +29,18 @@ func fakeNNTP(t *testing.T, final *string) (string, chan string) {
 			}
 			c := textproto.NewConn(conn)
 			c.PrintfLine("201 no posting yet")
+			reader := false
 			for {
 				line, err := c.ReadLine()
 				if err != nil {
 					break
 				}
 				switch {
+				case line == "MODE READER":
+					reader = true
+					c.PrintfLine("200 reader")
+				case line == "POST" && !reader:
+					c.PrintfLine("401 MODE-READER")
 				case line == "AUTHINFO USER nopass":
 					c.PrintfLine("281 ok")
 				case strings.HasPrefix(line, "AUTHINFO USER "):

@@ -261,6 +261,11 @@ func nntpPost(article []byte) (maybePosted bool, err error) {
 	if _, err := reply("greeting", 20); err != nil {
 		return false, err
 	}
+	// A server in transit mode takes POST only after this; others may
+	// answer anything.
+	if _, err := send("MODE READER", 0, "MODE READER"); err != nil {
+		return false, err
+	}
 	if cfg.News.Username != "" {
 		// 281: the name was enough (RFC 4643), else 381 asks for more.
 		code, err := send("user name", 0, "AUTHINFO USER %s", cfg.News.Username)
