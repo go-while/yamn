@@ -122,11 +122,13 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 	article := assemble(*msg)
 	// The size as sent, with CR LF line ends.
 	size := len(article) + bytes.Count(article, []byte("\n")) - bytes.Count(article, []byte("\r\n"))
+	if !bytes.HasSuffix(article, []byte("\n")) {
+		size += 2 // the DotWriter ends the last line
+	}
 	if limit := cfg.News.MaxSize * 1024; limit > 0 && size > limit {
 		return true, safeErrorf("%s: not posting: the article exceeds news.max_size of %d kB", filename, cfg.News.MaxSize)
 	}
-	day := newsDay()
-	ok, err := newsCountAdd(day, 1)
+	day, ok, err := newsCountAdd("", 1)
 	if err != nil {
 		return false, safeErrorf("%s: not posting: %w", filename, err)
 	}
@@ -138,7 +140,7 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 	if err != nil {
 		// An article the server may have taken stays counted.
 		if !maybePosted {
-			if _, cerr := newsCountAdd(day, -1); cerr != nil {
+			if _, _, cerr := newsCountAdd(day, -1); cerr != nil {
 				log.Warnf("Saving the news post count: %s", cerr)
 			}
 		}
@@ -150,27 +152,27 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 
 var newsCountLock sync.Mutex
 
-// newsDay names today (UTC) without spaces, as the count file is read back
-// with Sscan.
-func newsDay() string {
-	return time.Now().UTC().Format("20060102")
-}
-
 // newsCountAdd adds n to the number of articles posted on day, kept in
-// files.news_count.  It adds nothing and returns false if that would exceed
-// news.max_per_day.  A count taken back after the day has changed is ignored.
-func newsCountAdd(day string, n int) (bool, error) {
+// files.news_count, and returns that day.  An empty day means today (UTC),
+// read under the lock so that a count never goes back to an earlier day.  It
+// adds nothing and returns false if that would exceed news.max_per_day.  A
+// count taken back after the day has changed is ignored.
+func newsCountAdd(day string, n int) (string, bool, error) {
 	if cfg.News.MaxPerDay <= 0 {
-		return true, nil
+		return day, true, nil
 	}
 	newsCountLock.Lock()
 	defer newsCountLock.Unlock()
+	if day == "" {
+		// No spaces: the file is read back with Sscan.
+		day = time.Now().UTC().Format("20060102")
+	}
 	count := 0
 	b, err := os.ReadFile(cfg.Files.NewsCount)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 	case err != nil:
-		return false, err
+		return day, false, err
 	default:
 		var stored string
 		var c int
@@ -178,18 +180,18 @@ func newsCountAdd(day string, n int) (bool, error) {
 			if stored == day {
 				count = c
 			} else if n < 0 {
-				return true, nil
+				return day, true, nil
 			}
 		}
 	}
 	if n > 0 && count+n > cfg.News.MaxPerDay {
-		return false, nil
+		return day, false, nil
 	}
 	tmp := cfg.Files.NewsCount + ".tmp"
 	if err := os.WriteFile(tmp, fmt.Appendf(nil, "%s %d\n", day, max(0, count+n)), 0600); err != nil {
-		return false, err
+		return day, false, err
 	}
-	return true, os.Rename(tmp, cfg.Files.NewsCount)
+	return day, true, os.Rename(tmp, cfg.Files.NewsCount)
 }
 
 // maxNewsReplies is the most bytes read from the news server in one post.
@@ -279,8 +281,9 @@ func nntpPost(article []byte) (maybePosted bool, err error) {
 		return false, err
 	}
 	w := c.DotWriter()
+	// Only Close sends the final ".", so the server can't have the article.
 	if _, err := w.Write(article); err != nil {
-		return true, safeErrorf("news server: sending the article: %w", err)
+		return false, safeErrorf("news server: sending the article: %w", err)
 	}
 	if err := w.Close(); err != nil {
 		return true, safeErrorf("news server: sending the article: %w", err)
@@ -291,7 +294,8 @@ func nntpPost(article []byte) (maybePosted bool, err error) {
 		if code == 441 {
 			return false, safeErrorf("%w: %w", errPermanent, err)
 		}
-		return code == 0, err
+		// Only a 4xx or 5xx reply says the server didn't take it.
+		return code < 400, err
 	}
 	// The article is posted; a failing QUIT changes nothing.
 	_ = c.PrintfLine("QUIT")

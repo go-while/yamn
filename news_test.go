@@ -139,6 +139,8 @@ func TestNewsRefused(t *testing.T) {
 		"two headers": "Newsgroups: alt.a\nNewsgroups: alt.b\n\nx\n",
 		"cmsg":        "Newsgroups: alt.a\nSubject: cmsg cancel <x@y>\n\nx\n",
 		"size":        "Newsgroups: alt.a\n\n" + strings.Repeat("x", 2000) + "\n",
+		// 1023 bytes until the last line gets its CR LF.
+		"unended": "Newsgroups: alt.a\n\n" + strings.Repeat("x", 1023),
 		// Under 1 kB until the line ends become CR LF.
 		"size as sent": "Newsgroups: alt.a\n\n" + strings.Repeat("\n", 700),
 	} {
@@ -198,16 +200,18 @@ func TestNewsReplies(t *testing.T) {
 		t.Errorf("the server's text must not be in the error: %v", err)
 	}
 	<-got
-	// A lost reply may mean posted, so it stays counted.
+	// A lost or garbled reply may mean posted, so it stays counted.
 	cfg.News.MaxPerDay = 1
-	cfg.Files.NewsCount = filepath.Join(t.TempDir(), "count")
-	final = ""
-	if del, err := postFile(t, msg); err == nil || del {
-		t.Fatalf("lost reply: del=%v err=%v", del, err)
-	}
-	<-got
-	final = "240 posted"
-	if _, err := postFile(t, msg); err == nil || len(got) != 0 {
-		t.Errorf("the lost post should have used up the limit: %v", err)
+	for _, reply := range []string{"", "240-and more"} {
+		cfg.Files.NewsCount = filepath.Join(t.TempDir(), "count")
+		final = reply
+		if del, err := postFile(t, msg); err == nil || del {
+			t.Fatalf("reply %q: del=%v err=%v", reply, del, err)
+		}
+		<-got
+		final = "240 posted"
+		if _, err := postFile(t, msg); err == nil || len(got) != 0 {
+			t.Errorf("reply %q: the post should have used up the limit: %v", reply, err)
+		}
 	}
 }
