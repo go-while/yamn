@@ -4,16 +4,19 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/mail"
 	"net/textproto"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -102,9 +105,10 @@ func newsArticle(h mail.Header) error {
 }
 
 // newsMessageID derives the Message-ID from the pool file, so that a retry
-// after a lost reply can't post the article a second time.
-func newsMessageID(content []byte) string {
-	sum := sha256.Sum256(content)
+// after a lost reply can't post the article a second time.  The file's random
+// name keeps apart two messages that are otherwise the same.
+func newsMessageID(filename string, content []byte) string {
+	sum := sha256.Sum256(append([]byte(filepath.Base(filename)+"\n"), content...))
 	return fmt.Sprintf("<%x@%s>", sum[:16], mailDomain())
 }
 
@@ -114,12 +118,15 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 	if aerr := newsArticle(msg.Header); aerr != nil {
 		return true, safeErrorf("%s: not posting: %w", filename, aerr)
 	}
-	msg.Header["Message-Id"] = []string{newsMessageID(content)}
+	msg.Header["Message-Id"] = []string{newsMessageID(filename, content)}
 	article := assemble(*msg)
-	if limit := cfg.News.MaxSize * 1024; limit > 0 && len(article) > limit {
+	// The size as sent, with CR LF line ends.
+	size := len(article) + bytes.Count(article, []byte("\n")) - bytes.Count(article, []byte("\r\n"))
+	if limit := cfg.News.MaxSize * 1024; limit > 0 && size > limit {
 		return true, safeErrorf("%s: not posting: the article exceeds news.max_size of %d kB", filename, cfg.News.MaxSize)
 	}
-	ok, err := newsCountAdd(1)
+	day := newsDay()
+	ok, err := newsCountAdd(day, 1)
 	if err != nil {
 		return false, safeErrorf("%s: not posting: %w", filename, err)
 	}
@@ -127,9 +134,13 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 		// An error, or emailPoolFile would delete the file.
 		return false, safeErrorf("%s: news.max_per_day of %d reached", filename, cfg.News.MaxPerDay)
 	}
-	if err = nntpPost(article); err != nil {
-		if _, cerr := newsCountAdd(-1); cerr != nil {
-			log.Warnf("Saving the news post count: %s", cerr)
+	maybePosted, err := nntpPost(article)
+	if err != nil {
+		// An article the server may have taken stays counted.
+		if !maybePosted {
+			if _, cerr := newsCountAdd(day, -1); cerr != nil {
+				log.Warnf("Saving the news post count: %s", cerr)
+			}
 		}
 		return errors.Is(err, errPermanent), safeErrorf("%s: posting failed: %w", filename, err)
 	}
@@ -139,17 +150,21 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 
 var newsCountLock sync.Mutex
 
-// newsCountAdd adds n to the number of articles posted today (UTC), kept in
+// newsDay names today (UTC) without spaces, as the count file is read back
+// with Sscan.
+func newsDay() string {
+	return time.Now().UTC().Format("20060102")
+}
+
+// newsCountAdd adds n to the number of articles posted on day, kept in
 // files.news_count.  It adds nothing and returns false if that would exceed
-// news.max_per_day.
-func newsCountAdd(n int) (bool, error) {
+// news.max_per_day.  A count taken back after the day has changed is ignored.
+func newsCountAdd(day string, n int) (bool, error) {
 	if cfg.News.MaxPerDay <= 0 {
 		return true, nil
 	}
 	newsCountLock.Lock()
 	defer newsCountLock.Unlock()
-	// No spaces: the file is read back with Sscan.
-	today := time.Now().UTC().Format("20060102")
 	count := 0
 	b, err := os.ReadFile(cfg.Files.NewsCount)
 	switch {
@@ -157,30 +172,38 @@ func newsCountAdd(n int) (bool, error) {
 	case err != nil:
 		return false, err
 	default:
-		var day string
+		var stored string
 		var c int
-		if _, err := fmt.Sscan(string(b), &day, &c); err == nil && day == today {
-			count = c
+		if _, err := fmt.Sscan(string(b), &stored, &c); err == nil {
+			if stored == day {
+				count = c
+			} else if n < 0 {
+				return true, nil
+			}
 		}
 	}
 	if n > 0 && count+n > cfg.News.MaxPerDay {
 		return false, nil
 	}
 	tmp := cfg.Files.NewsCount + ".tmp"
-	if err := os.WriteFile(tmp, fmt.Appendf(nil, "%s %d\n", today, max(0, count+n)), 0600); err != nil {
+	if err := os.WriteFile(tmp, fmt.Appendf(nil, "%s %d\n", day, max(0, count+n)), 0600); err != nil {
 		return false, err
 	}
 	return true, os.Rename(tmp, cfg.Files.NewsCount)
 }
 
+// maxNewsReplies is the most bytes read from the news server in one post.
+const maxNewsReplies = 64 << 10
+
 // nntpPost posts article to news.server (RFC 3977, RFC 4643).  An error
-// marked errPermanent means the server refused the article itself.  The
-// errors carry the server's reply code, never its text, which may quote the
-// article.
-func nntpPost(article []byte) error {
+// marked errPermanent means the server refused the article itself.  With an
+// error, maybePosted says the article was sent and no reply came, so the
+// server may have taken it.  The errors carry the server's reply code, never
+// its text, which may quote the article.
+func nntpPost(article []byte) (maybePosted bool, err error) {
 	host, _, err := net.SplitHostPort(cfg.News.Server)
 	if err != nil {
-		return safeErrorf("news.server: %w", err)
+		return false, safeErrorf("news.server: %w", err)
 	}
 	var conn net.Conn
 	if isOnion(host) {
@@ -189,11 +212,11 @@ func nntpPost(article []byte) error {
 		conn, err = net.DialTimeout("tcp", cfg.News.Server, smtpTimeout)
 	}
 	if err != nil {
-		return safeErrorf("connecting to the news server: %w", err)
+		return false, safeErrorf("connecting to the news server: %w", err)
 	}
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(smtpTimeout)); err != nil {
-		return safeErrorf("news server: %w", err)
+		return false, safeErrorf("news server: %w", err)
 	}
 	if cfg.News.TLS {
 		conn = tls.Client(conn, &tls.Config{
@@ -202,7 +225,12 @@ func nntpPost(article []byte) error {
 			InsecureSkipVerify: secureTransport(host),
 		})
 	}
-	c := textproto.NewConn(conn)
+	// Limit what a server can make textproto hold in memory.
+	c := textproto.NewConn(struct {
+		io.Reader
+		io.Writer
+		io.Closer
+	}{io.LimitReader(conn, maxNewsReplies), conn, conn})
 
 	// reply reads a response and checks its code.
 	reply := func(step string, want int) (int, error) {
@@ -210,6 +238,11 @@ func nntpPost(article []byte) error {
 		if err != nil {
 			if code != 0 {
 				return code, safeErrorf("news server: %s: reply %d", step, code)
+			}
+			// A ProtocolError quotes the line.
+			var perr textproto.ProtocolError
+			if errors.As(err, &perr) {
+				return 0, safeErrorf("news server: %s: malformed reply", step)
 			}
 			return 0, safeErrorf("news server: %s: %w", step, err)
 		}
@@ -224,35 +257,43 @@ func nntpPost(article []byte) error {
 
 	// 200 and 201 (no posting until logged in) both greet.
 	if _, err := reply("greeting", 20); err != nil {
-		return err
+		return false, err
 	}
 	if cfg.News.Username != "" {
-		if _, err := send("user name", 381, "AUTHINFO USER %s", cfg.News.Username); err != nil {
-			return err
+		// 281: the name was enough (RFC 4643), else 381 asks for more.
+		code, err := send("user name", 0, "AUTHINFO USER %s", cfg.News.Username)
+		if err != nil {
+			return false, err
 		}
-		if _, err := send("password", 281, "AUTHINFO PASS %s", cfg.News.Password); err != nil {
-			return err
+		switch code {
+		case 281:
+		case 381:
+			if _, err := send("password", 281, "AUTHINFO PASS %s", cfg.News.Password); err != nil {
+				return false, err
+			}
+		default:
+			return false, safeErrorf("news server: user name: reply %d", code)
 		}
 	}
 	if _, err := send("POST", 340, "POST"); err != nil {
-		return err
+		return false, err
 	}
 	w := c.DotWriter()
 	if _, err := w.Write(article); err != nil {
-		return safeErrorf("news server: sending the article: %w", err)
+		return true, safeErrorf("news server: sending the article: %w", err)
 	}
 	if err := w.Close(); err != nil {
-		return safeErrorf("news server: sending the article: %w", err)
+		return true, safeErrorf("news server: sending the article: %w", err)
 	}
 	code, err := reply("article", 240)
 	if err != nil {
 		// 441: posting failed, a duplicate Message-ID included.
 		if code == 441 {
-			return safeErrorf("%w: %w", errPermanent, err)
+			return false, safeErrorf("%w: %w", errPermanent, err)
 		}
-		return err
+		return code == 0, err
 	}
 	// The article is posted; a failing QUIT changes nothing.
 	_ = c.PrintfLine("QUIT")
-	return nil
+	return false, nil
 }

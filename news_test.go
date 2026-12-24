@@ -34,6 +34,8 @@ func fakeNNTP(t *testing.T, final *string) (string, chan string) {
 					break
 				}
 				switch {
+				case line == "AUTHINFO USER nopass":
+					c.PrintfLine("281 ok")
 				case strings.HasPrefix(line, "AUTHINFO USER "):
 					c.PrintfLine("381 password")
 				case line == "AUTHINFO PASS secret":
@@ -45,6 +47,10 @@ func fakeNNTP(t *testing.T, final *string) (string, chan string) {
 						break
 					}
 					got <- string(b)
+					if *final == "" {
+						c.Close()
+						continue
+					}
 					c.PrintfLine("%s", *final)
 				default:
 					c.PrintfLine("500 what")
@@ -71,7 +77,12 @@ func setupNews(t *testing.T, final *string) chan string {
 // postFile runs mailPoolFile on a pool file holding msg.
 func postFile(t *testing.T, msg string) (bool, error) {
 	t.Helper()
-	name := filepath.Join(t.TempDir(), "m1")
+	return postFileAs(t, "m1", msg)
+}
+
+func postFileAs(t *testing.T, file, msg string) (bool, error) {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), file)
 	if err := os.WriteFile(name, []byte(msg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +116,12 @@ func TestNewsPost(t *testing.T) {
 	if ids[0] == "" || ids[0] != ids[1] {
 		t.Errorf("a retry needs the same Message-ID: %q", ids)
 	}
+	if _, err := postFileAs(t, "m2", msg); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(<-got, ids[0]) {
+		t.Error("the same text in another pool file needs its own Message-ID")
+	}
 }
 
 func TestNewsRefused(t *testing.T) {
@@ -119,6 +136,8 @@ func TestNewsRefused(t *testing.T) {
 		"two headers": "Newsgroups: alt.a\nNewsgroups: alt.b\n\nx\n",
 		"cmsg":        "Newsgroups: alt.a\nSubject: cmsg cancel <x@y>\n\nx\n",
 		"size":        "Newsgroups: alt.a\n\n" + strings.Repeat("x", 2000) + "\n",
+		// Under 1 kB until the line ends become CR LF.
+		"size as sent": "Newsgroups: alt.a\n\n" + strings.Repeat("\n", 700),
 	} {
 		if del, err := postFile(t, msg); err == nil || !del {
 			t.Errorf("%s: del=%v err=%v", name, del, err)
@@ -158,5 +177,34 @@ func TestNewsErrorsAndDailyLimit(t *testing.T) {
 	emailPoolFile("m2")
 	if _, err := os.Stat(name); err != nil || len(got) != 0 {
 		t.Errorf("over the limit the file waits: err=%v, %d posted", err, len(got))
+	}
+}
+
+func TestNewsReplies(t *testing.T) {
+	final := "240 posted"
+	got := setupNews(t, &final)
+	msg := "Newsgroups: alt.test\n\nx\n"
+	cfg.News.Username = "nopass"
+	if del, err := postFile(t, msg); err != nil || !del {
+		t.Fatalf("281 after the user name: del=%v err=%v", del, err)
+	}
+	<-got
+	final = "secretbody"
+	_, err := postFile(t, msg)
+	if err == nil || strings.Contains(err.Error(), "secretbody") {
+		t.Errorf("the server's text must not be in the error: %v", err)
+	}
+	<-got
+	// A lost reply may mean posted, so it stays counted.
+	cfg.News.MaxPerDay = 1
+	cfg.Files.NewsCount = filepath.Join(t.TempDir(), "count")
+	final = ""
+	if del, err := postFile(t, msg); err == nil || del {
+		t.Fatalf("lost reply: del=%v err=%v", del, err)
+	}
+	<-got
+	final = "240 posted"
+	if _, err := postFile(t, msg); err == nil || len(got) != 0 {
+		t.Errorf("the lost post should have used up the limit: %v", err)
 	}
 }
