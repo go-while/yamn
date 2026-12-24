@@ -148,7 +148,8 @@ func newsCountAdd(n int) (bool, error) {
 	}
 	newsCountLock.Lock()
 	defer newsCountLock.Unlock()
-	today := time.Now().UTC().Format(shortdate)
+	// No spaces: the file is read back with Sscan.
+	today := time.Now().UTC().Format("20060102")
 	count := 0
 	b, err := os.ReadFile(cfg.Files.NewsCount)
 	switch {
