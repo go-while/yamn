@@ -873,6 +873,12 @@ func remailerFoo(subject, from string) (err error) {
 				m.Text("   " + h + "\n")
 			}
 		}
+		if cfg.Remailer.Exit && cfg.News.Server != "" {
+			m.Text(fmt.Sprintf("News posting (Newsgroups header, no To, Cc or Bcc) to: %s\n",
+				strings.Join(cfg.News.Groups, " ")))
+			m.Text(fmt.Sprintf("Maximum crossposts: %d, article size: %d kB, articles a day: %d (0 = unlimited)\n",
+				cfg.News.MaxCrossposts, cfg.News.MaxSize, cfg.News.MaxPerDay))
+		}
 		m.Text(
 			fmt.Sprintf("\n$remailer{\"%s\"} = \"<%s>",
 				cfg.Remailer.Name, cfg.Remailer.Address))

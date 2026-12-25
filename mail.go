@@ -525,6 +525,11 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	// by filterHeaders below so other recipients don't see them.
 	sendTo = uniqueAddresses(append(sendTo, headToAddy(msg.Header, "Bcc")...))
 	filterHeaders(msg.Header)
+	// With news.server set, a message for no mail address but with a
+	// Newsgroups header is posted.
+	if len(sendTo) == 0 && cfg.News.Server != "" && msg.Header.Get("Newsgroups") != "" {
+		return postPoolMessage(filename, content, msg)
+	}
 	if len(sendTo) == 0 {
 		err = safeErrorf("%s: No email recipients found", filename)
 		// No point in repeatedly trying to resend a malformed file.

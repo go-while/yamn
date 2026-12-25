@@ -66,6 +66,8 @@ type Config struct {
 		Keypins string `yaml:"keypins"`
 		// The newest signature accepted per pinger key and file
 		Sigstate string `yaml:"sigstate"`
+		// Number of articles posted today
+		NewsCount string `yaml:"news_count"`
 	} `yaml:"files"`
 	Urls struct {
 		Fetch   bool   `yaml:"fetch"`
@@ -132,6 +134,21 @@ type Config struct {
 		// Delete rejected incoming mail after this many days
 		RejectedAge int `yaml:"rejected_age"`
 	} `yaml:"pool"`
+	// News posting by an exit: a message with a Newsgroups header and no
+	// mail recipient is posted to Server.
+	News struct {
+		Server   string `yaml:"server"` // host:port; empty = no posting
+		TLS      bool   `yaml:"tls"`
+		Username string `yaml:"username"`
+		Password string `yaml:"password"`
+		// Patterns of the groups that may be posted to; "!" forbids.
+		// The last match decides.
+		Groups []string `yaml:"groups"`
+		// 0 = no limit for these three
+		MaxCrossposts int `yaml:"max_crossposts"`
+		MaxSize       int `yaml:"max_size"` // kB
+		MaxPerDay     int `yaml:"max_per_day"`
+	} `yaml:"news"`
 	Remailer struct {
 		Name        string `yaml:"name"`
 		Address     string `yaml:"address"`
@@ -220,6 +237,9 @@ func (c *Config) Debug() ([]byte, error) {
 	shown := *c
 	if shown.Mail.Password != "" {
 		shown.Mail.Password = "(hidden)"
+	}
+	if shown.News.Password != "" {
+		shown.News.Password = "(hidden)"
 	}
 	data, err := yaml.Marshal(&shown)
 	if err != nil {
@@ -416,7 +436,7 @@ func (c *Config) relativePaths() (rel []string) {
 		c.Files.Pubring, c.Files.Mlist2, c.Files.Pubkey, c.Files.Secring,
 		c.Files.Adminkey, c.Files.Help, c.Files.Pooldir, c.Files.Maildir,
 		c.Files.IDlog, c.Files.ChunkDB, c.Files.Logfile, c.Files.DestBlock,
-		c.Files.Keypins, c.Files.Sigstate,
+		c.Files.Keypins, c.Files.Sigstate, c.Files.NewsCount,
 	} {
 		if p != "" && !filepath.IsAbs(p) {
 			rel = append(rel, p)
@@ -483,6 +503,11 @@ func (f *Flags) newConfig() *Config {
 	c.Files.DestBlock = "dest.blk"
 	c.Files.Keypins = "keypins.json"
 	c.Files.Sigstate = "sigstate.json"
+	c.Files.NewsCount = "news-count"
+	c.News.TLS = true
+	c.News.MaxCrossposts = 3
+	c.News.MaxSize = 32
+	c.News.MaxPerDay = 100
 	c.Urls.Fetch = true
 	c.Urls.Pubring = "https://www.mixmin.net/yamn/pubring.mix"
 	c.Urls.Mlist2 = "https://www.mixmin.net/yamn/mlist2.txt"
@@ -624,6 +649,22 @@ func (c *Config) validate() error {
 		check(err == nil && host != "" && perr == nil && n > 0 && n < 65536,
 			"mail.tor_socks must be host:port, e.g. 127.0.0.1:9050, not %q", c.Mail.TorSocks)
 	}
+	if n := c.News; n.Server != "" {
+		host, _, err := net.SplitHostPort(n.Server)
+		check(err == nil && host != "", "news.server must be host:port, not %q", n.Server)
+		host = strings.ToLower(strings.TrimSuffix(host, "."))
+		onion := strings.HasSuffix(host, ".onion")
+		check(!onion || c.Mail.TorSocks != "", "news.server is a .onion host, which needs mail.tor_socks")
+		ip := net.ParseIP(host)
+		local := host == "localhost" || ip != nil && ip.IsLoopback()
+		check(n.TLS || n.Username == "" || onion || local,
+			"news.password would cross the network unencrypted: set news.tls")
+		for _, p := range n.Groups {
+			p = strings.TrimPrefix(p, "!")
+			_, err := path.Match(p, "")
+			check(p != "" && err == nil, "news.groups: bad pattern %q", p)
+		}
+	}
 	return errors.Join(errs...)
 }
 
@@ -636,7 +677,7 @@ func (c *Config) resolvePaths(dir string) {
 		&c.Files.Pubkey, &c.Files.Pubring, &c.Files.Secring, &c.Files.Mlist2,
 		&c.Files.Adminkey, &c.Files.Help, &c.Files.Pooldir, &c.Files.Maildir,
 		&c.Files.IDlog, &c.Files.ChunkDB, &c.Files.Logfile, &c.Files.DestBlock,
-		&c.Files.Keypins, &c.Files.Sigstate,
+		&c.Files.Keypins, &c.Files.Sigstate, &c.Files.NewsCount,
 	} {
 		// A leading "~/" is the home directory, as in a shell.
 		*p = expandHome(*p)
