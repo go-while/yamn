@@ -35,10 +35,12 @@ another one.  See
 for where yamn looks without this option.
 .TP
 .B "-d, --dummy"
-Send a dummy message through a random chain of two remailers.  The dummies
-sent along with a message
+Send dummy messages, each through a random chain of two remailers: as many
+packets as a short message has, after the same downloads, so that a run with
+dummies looks like one with a message to whoever sees its connections.  The
+dummies sent along with a message
 .RB ( -m )
-take such a chain too, not the message's
+take such chains too, not the message's
 .BR --chain .
 .TP
 .B "--debug"

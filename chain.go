@@ -36,8 +36,9 @@ func nearHops(left, right []string, dist int) (near []string) {
 	return
 }
 
-// makeChain takes a chain string and constructs a valid remailer chain
-func makeChain(inChain []string) (outChain []string, err error) {
+// makeChain takes a chain string and constructs a valid remailer chain.  It
+// chooses none of the addresses in avoid for a random hop.
+func makeChain(inChain []string, avoid ...string) (outChain []string, err error) {
 	// Test if stats file has been modified since last imported
 	if Pubring.StatRefresh() {
 		// Try and import the modified stats file
@@ -73,6 +74,9 @@ func makeChain(inChain []string) (outChain []string, err error) {
 		dist = maxChainLength
 	}
 	var candidates []string // Candidate remailers for each hop
+	suitable := func(minlat, maxlat int, minrel float32, exit bool) []string {
+		return distanceCriteria(Pubring.Candidates(minlat, maxlat, minrel, exit), avoid)
+	}
 	if len(inChain) > maxChainLength {
 		err = fmt.Errorf("%d hops exceeds maximum of %d", len(inChain), maxChainLength)
 		return
@@ -109,14 +113,14 @@ func makeChain(inChain []string) (outChain []string, err error) {
 			// Random remailer selection
 			if len(outChain) == 0 {
 				// Construct a list of suitable exit remailers
-				candidates = Pubring.Candidates(
+				candidates = suitable(
 					cfg.Stats.Minlat,
 					cfg.Stats.Maxlat,
 					cfg.Stats.Relfinal,
 					true)
 			} else {
 				// Construct a list of all suitable remailers
-				candidates = Pubring.Candidates(
+				candidates = suitable(
 					cfg.Stats.Minlat,
 					cfg.Stats.Maxlat,
 					cfg.Stats.Minrel,
@@ -137,7 +141,7 @@ func makeChain(inChain []string) (outChain []string, err error) {
 				if len(outChain) == 0 {
 					// Construct a list of suitable exit remailers
 					log.Info("Constructing relaxed list of Exit remailers")
-					candidates = Pubring.Candidates(0, 480, 0, true)
+					candidates = suitable(0, 480, 0, true)
 					log.Infof(
 						"Discovered %d Exit Remailers matching relaxed criteria",
 						len(candidates),
@@ -145,7 +149,7 @@ func makeChain(inChain []string) (outChain []string, err error) {
 				} else {
 					// Construct a list of all suitable remailers
 					log.Info("Constructing relaxed list of candidate remailers")
-					candidates = Pubring.Candidates(0, 480, 0, false)
+					candidates = suitable(0, 480, 0, false)
 					log.Infof(
 						"Discovered %d candidate Remailers matching relaxed criteria",
 						len(candidates),

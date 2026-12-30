@@ -366,9 +366,16 @@ func mixprep() {
 		os.Exit(1)
 	}
 
-	// Decide if we want to inject a dummy.  Not with --stdout: dummies are
-	// sent from the pool, and nothing else from this message is.
-	if !flag.NoDummy && !flag.Stdout && Pubring.HaveStats() && crandom.Dice() < 80 {
+	// Not with --stdout: dummies are sent from the pool, and nothing else from
+	// this message is.
+	if !flag.Stdout {
+		maybeDummy()
+	}
+}
+
+// maybeDummy adds a dummy to some of a client's messages.
+func maybeDummy() {
+	if !flag.NoDummy && Pubring.HaveStats() && crandom.Dice() < 80 {
 		dummy()
 	}
 }
@@ -538,13 +545,23 @@ func encodeMsg(
 	return m.getPayload(), nil
 }
 
+// injectDummy sends dummies like a short message: as many packets, after the
+// same downloads.  Otherwise whoever sees the client's connections could tell
+// the days with a message from those with dummies only.
 func injectDummy() {
+	if err := os.MkdirAll(cfg.Files.Pooldir, 0700); err != nil {
+		log.Warnf("Creating the pool: %s", err)
+	}
+	refreshKeyring(false)
 	// Populate public keyring
 	Pubring = newPubring()
 	if err := importPubring(); err != nil {
 		log.Warnf("Importing %s: %s", cfg.Files.Pubring, err)
 	}
-	dummy()
+	for range numCopies() {
+		dummy()
+	}
+	maybeDummy()
 }
 
 // TimedURLFetch attempts to read a url into a file if the file is more
@@ -585,7 +602,12 @@ func dummy() {
 	// Override the default delivery method (255 = Dummy)
 	final.setDeliveryMethod(255)
 	var chain []string
-	chain, err = makeChain(inChain)
+	if flag.Remailer {
+		// A remailer's own address would show the next hop that it's a dummy.
+		chain, err = makeChain(inChain, cfg.Remailer.Address)
+	} else {
+		chain, err = makeChain(inChain)
+	}
 	if len(chain) == 0 {
 		log.Warn("There are no known remailers. Unable to send dummy.")
 		return

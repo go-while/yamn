@@ -290,8 +290,8 @@ func ParseFlags() *Flags {
 	// Import encrypted mails (e.g. --stdout output) into the pool
 	flag.BoolVar(&f.Import, "import", false, "Read encrypted mails (mbox) from stdin into the pool; send with -S")
 	// Inject dummy
-	flag.BoolVar(&f.Dummy, "dummy", false, "Inject a dummy message")
-	flag.BoolVar(&f.Dummy, "d", false, "Inject a dummy message")
+	flag.BoolVar(&f.Dummy, "dummy", false, "Send dummies, as many packets as a short message")
+	flag.BoolVar(&f.Dummy, "d", false, "Send dummies, as many packets as a short message")
 	// Disable dummy messaging
 	flag.BoolVar(&f.NoDummy, "nodummy", false, "Don't send dummies")
 	// Keep identifying headers in client messages
