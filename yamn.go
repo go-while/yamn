@@ -103,6 +103,10 @@ func main() {
 		log.Current = log.StdLogger{Level: loglevel}
 	}
 
+	if err := config.WrongDir(flag.Dir, cfg.Files.Config); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(flag.StartFailed())
+	}
 	// Inform the user which (if any) config file was used.
 	if cfg.Files.Config != "" {
 		log.Infof("Using config file: %s", cfg.Files.Config)

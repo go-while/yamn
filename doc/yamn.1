@@ -376,8 +376,11 @@ A
 .I yamn.yml
 in the current directory is not read automatically (it could be planted by
 someone else); use
+.B "--dir ."
+or
 .B "--config ./yamn.yml"
-for that.  Without any config file, yamn uses its built-in defaults.
+for that.  Without any config file, yamn uses its built-in defaults, unless
+there is such a file in the current directory: then it ends with an error.
 .PP
 Options yamn doesn't know, such as a misspelt one, are reported as warnings
 and ignored.  Values it can't use are errors, for example a negative

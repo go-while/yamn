@@ -48,6 +48,29 @@ func TestMainChild(t *testing.T) {
 	os.Exit(0)
 }
 
+// TestWrongDir checks that yamn doesn't go on with its built-in settings when
+// the user has a yamn.yml in the current directory or gives a wrong --dir.
+func TestWrongDir(t *testing.T) {
+	const message = "To: a@example.invalid\n\nbody\n"
+	for _, args := range [][]string{{"--mail"}, {"--mail", "--dir", "typo"}, {"-M"}} {
+		dir := t.TempDir()
+		if len(args) < 3 {
+			if err := os.WriteFile(filepath.Join(dir, "yamn.yml"), []byte("urls:\n  fetch: false\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, status := runMain(t, dir, message, args...)
+		if status != 1 || !strings.Contains(out, "--dir") || strings.Contains(out, "etching") {
+			t.Errorf("%q: exit status %d, want 1 and no download\n%s", args, status, out)
+		}
+		for _, name := range []string{"pool", "typo", "pubring.mix", "key.txt"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				t.Errorf("%q: made %s", args, name)
+			}
+		}
+	}
+}
+
 // TestReadMailStartFailed checks that -R has the MTA keep the mail, and not
 // return it, while yamn can't start.
 func TestReadMailStartFailed(t *testing.T) {

@@ -35,7 +35,8 @@ one.  Needs Windows 10 or later.  yamn reads the yamn.cfg OmniMix writes there
 and downloads nothing itself.  On Windows it refuses to run as an
 administrator, so start OmniMix as a normal user.
 
-Examples:-
+Examples (each needs --dir <dir>, too, unless the configuration is ~/yamn.yml,
+/etc/yamn.yml or the file in $YAMNCFG):-
 
 Send an anonymous email (without --send it waits in the pool until the next
 yamn --send)

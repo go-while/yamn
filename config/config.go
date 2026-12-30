@@ -415,6 +415,23 @@ func IgnoredLocalConfig(used string) (string, bool) {
 	return local, true
 }
 
+// WrongDir returns an error if yamn would go on with settings the user doesn't
+// mean: --dir names no directory, or there is a yamn.yml in the current
+// directory, which yamn doesn't read, and no other one is in use (used is
+// empty).  A client would send from the user's own address then, whatever that
+// file says about the mail server, and a remailer would run under a wrong name.
+func WrongDir(dir, used string) error {
+	if dir != "" {
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			return fmt.Errorf("--dir %s: no such directory", dir)
+		}
+	}
+	if local, ok := IgnoredLocalConfig(used); ok && used == "" {
+		return fmt.Errorf("yamn doesn't read %s by itself, and has no other configuration: give --dir %s", local, filepath.Dir(local))
+	}
+	return nil
+}
+
 // setBaseDir sets BaseDir, the directory relative paths of the files
 // section are read from:
 //   - --dir, if given;
