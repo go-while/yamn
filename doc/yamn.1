@@ -239,7 +239,18 @@ a remailer with a warning.
 With
 .B "remailer.daemon: true"
 in the config yamn only warns and leaves the pool to the daemon, as flushing it
-would undo the mixing.
+would undo the mixing.  So does a client where
+.I files.secring
+exists, in the directory of a remailer that runs from cron, for example: it ends
+with status 0 at once, and its mails wait with the remailer's own, for several runs
+if there are few.  They can be too old then.  To have mail sent at once, use a
+directory of your own.  A client that shares the directory, but has a pool of its own
+.RI ( files.pooldir ),
+needs
+.B 'secring: \(dq\(dq'
+below
+.IR files ,
+or nobody sends that pool.
 .IP
 A client's mails that have waited for more than 3 days are deleted, not sent.
 Imported ones count from the day of the

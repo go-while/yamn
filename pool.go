@@ -469,6 +469,14 @@ func poolOutboundSend() (err error) {
 			"(remailer.daemon or --daemon), and the daemon sends the pool")
 		return
 	}
+	if !flag.Remailer {
+		if _, err := os.Stat(cfg.Files.Secring); err == nil {
+			log.Warnf("Not flushing the pool: a remailer has its keys in %s. If the pool is the "+
+				"remailer's, your mail waits there with the others and may take several runs. A client "+
+				"with a pool of its own needs secring: \"\" below files in its configuration.", cfg.Files.Secring)
+			return nil
+		}
+	}
 	unlock, err := lockPool()
 	// Two clients can be sending at the same time, and the first may have read
 	// the list of files before the second one's message came in.

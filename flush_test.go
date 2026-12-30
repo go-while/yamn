@@ -29,6 +29,33 @@ func TestPoolFlushWithDaemonConfig(t *testing.T) {
 	}
 }
 
+// TestClientSendAtRemailer checks that a client with the directory of a remailer
+// that runs from cron doesn't flush its pool, nor delete what is too old for a
+// client.
+func TestClientSendAtRemailer(t *testing.T) {
+	server := setupMXDelivery(t, nil)
+	date := time.Now().UTC().AddDate(0, 0, -10).Format(shortdate)
+	for _, name := range []string{"m1", "d1-2"} {
+		msg := "Yamn-Pooled-Date: " + date + "\nTo: a@example.invalid\n\nbody\n"
+		if err := os.WriteFile(filepath.Join(cfg.Files.Pooldir, name), []byte(msg), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Files.Secring = filepath.Join(t.TempDir(), "secring.mix")
+	if err := os.WriteFile(cfg.Files.Secring, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	poolOutboundSend()
+	if n := len(poolFilesNames(t, cfg.Files.Pooldir, "")); n != 2 {
+		t.Errorf("%d files left in the pool, want 2", n)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if len(server.rcpts) > 0 {
+		t.Errorf("sent to %q", server.rcpts)
+	}
+}
+
 // TestClientSendDropped checks what --send counts for its exit status: mail
 // that is refused for good, and packets that are so old that remailers would
 // refuse them.

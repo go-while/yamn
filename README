@@ -39,7 +39,7 @@ Examples (each needs --dir <dir>, too, unless the configuration is ~/yamn.yml,
 /etc/yamn.yml or the file in $YAMNCFG):-
 
 Send an anonymous email (without --send it waits in the pool until the next
-yamn --send)
+yamn --send; in a remailer's pool it waits for the remailer, also with --send)
 yamn --mail --send msg.txt
 
 Use a user-defined chain
