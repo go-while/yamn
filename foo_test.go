@@ -88,7 +88,7 @@ func TestRemailerFooReply(t *testing.T) {
 // TestRemailerFooFailedSendCounted checks that a reply counts as the
 // address's reply for the day even if it can't be sent, so a request for an
 // address whose mail server never answers can't be repeated, and that a
-// failed reply gets one attempt only.
+// failed reply gets a second try only.
 func TestRemailerFooFailedSendCounted(t *testing.T) {
 	setupTestConfig(t)
 	cfg.Mail.MXRelay = false

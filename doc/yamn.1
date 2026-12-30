@@ -125,7 +125,10 @@ as the last hop.
 .B "-m, --mail"
 Operate in client mode and inject a plain-text message into the Yamn pool.
 A message is sent in chunks of 17910 bytes, at most 255 of them (about
-4.5 MB with its headers); a larger message is refused.
+4.5 MB with its headers); a larger message is refused.  The more chunks a message
+has, the easier somebody who sees them leave can tell which delivered message they
+were: hardly anybody else sends as many at that time.  For more than a few chunks,
+publish an encrypted file elsewhere and send its address.
 .TP
 .B "-M, --remailer"
 Operate in server mode.  Normally used in combination with 
@@ -238,12 +241,13 @@ With
 in the config yamn only warns and leaves the pool to the daemon, as flushing it
 would undo the mixing.
 .IP
-A client's mails that have waited for more than 3 days are deleted, not sent:
-remailers refuse packets whose date is older than a week, and that can be three
-days before the packet was made.  They can't read a packet any more two days after
-the last day of the key it was made for, however new it is.  Both counts from when
-it was encrypted, not from an
+A client's mails that have waited for more than 3 days are deleted, not sent.
+Imported ones count from the day of the
 .BR --import .
+By default, remailers refuse packets whose date is more than 7 days old, and that
+date can be up to three days before the packet was made.  Also by default, they can't
+read a packet any more two days after the last day of the key it was made for,
+however new it is.  An import changes neither.
 And whoever sees an old packet, the remailers it passes or anybody who reads the
 mail between them, can tell it from the others.  So send the same day or the next.  A message in several packets can be lost if some of them come
 much later than the others: exits keep an incomplete message for about a week by
@@ -394,6 +398,19 @@ away together with
 and yamn makes new ones at its next start.  Mail that is still on its way with an
 old key is lost then, and until the pingers have the new key, a day or so, the
 remailer gets none.
+.PP
+Versions up to commit 1f66c28 (2026-12-30) don't know messages that wait for another
+try, and leave them in the pool unsent.  Before you go back to such a version, stop yamn and
+rename the pool files whose names begin with a d and a digit
+.RI ( d2-0a1b... " or " d2s-0a1b... )
+to an m and the part after the hyphen
+.RI ( m0a1b... ).
+If
+.B yamn --pins
+shows held or refused changes, move
+.I keypins.json
+away as well: these versions can't read them, and forward nothing.  The first
+keyring is trusted again then.
 .SH CONFIGURATION
 yamn reads a YAML configuration file.  It uses the first one it finds of:
 .IP 1. 4

@@ -161,7 +161,7 @@ func (s *Secring) Insert(pub, sec []byte) (keyidstr string) {
 		Keyids are arbitrary, they only server to link public and
 		secret keys in a manner that enables clients to know which
 		public key to encrypt to and servers to know which secret key
-		to use for decryption.  Using a truncated SHA256 of the public
+		to use for decryption.  Using a BLAKE2s hash of the public
 		key provides the means for some, perhaps, useful validation
 		that the client-held public key is not corrupt.
 	*/

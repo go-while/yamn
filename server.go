@@ -231,7 +231,7 @@ func loopServer() (err error) {
 func updateKeyring() {
 	refreshKeyring(false)
 	// The keyring is imported again if its file has changed, and while key
-	// pinning holds a change, as each hour counts as a sighting.  With several
+	// pinning holds a change, as that may be old enough now.  With several
 	// pingers it always is: what they list can change without the merged file.
 	if len(cfg.Urls.Pingers) > 0 || Pubring.KeyRefresh() || Pubring.HasHeld() {
 		log.Tracef("Reimporting Public Keyring: %s", cfg.Files.Pubring)

@@ -274,7 +274,8 @@ pool:
     # up to 16 with remailer.pingers.
     loop: 300
     # Delete outbound messages older than this many days (a client's after 3
-    # at the latest: by then remailers may refuse its packets). Messages are retried
+    # at the latest: by then remailers may refuse its packets; imported ones
+    # count from the import). Messages are retried
     # until then after a temporary failure (4xx reply, network or DNS error):
     # after 15 minutes, after 30, then every hour, and after nine failures
     # every four hours. They have left the mix then and don't count for size
@@ -306,7 +307,8 @@ remailer:
     # Largest message an exit delivers, in kB; 0 means no limit
     max_size: 0
     # Days packet IDs are remembered for replay protection. Must be at least
-    # max_age + 1; shorter values are raised to max_age + 2.
+    # max_age + 1; shorter values are raised to max_age + 2. A change counts for
+    # new packets only, so raise it some weeks before you raise max_age
     id_expire: 9
     # Days a partly received multi-chunk message is kept
     chunk_expire: 7

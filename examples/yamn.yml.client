@@ -17,6 +17,10 @@ mail:
     sender: user@example.org
     outbound_addy: user@example.org
 
+# yamn downloads the keyring when it sends and the last one is over an hour old, so
+# the pinger sees your address and when you send. To avoid that, set fetch: false
+# under urls and run "yamn --refresh" at fixed times (see yamn(1)).
+
 # Optional: cross-check several pingers, so a key is only used once two of
 # them publish it (see urls.pingers in yamn.yml.defaults).
 #urls:
