@@ -148,3 +148,51 @@ func expireKey(t *testing.T, file, address string) {
 		t.Fatal(err)
 	}
 }
+
+// TestDummyAfterFinal checks that a remailer adds dummies after messages that end
+// with it or leave for a random exit, not only after those it forwards, but none
+// after a dummy.
+func TestDummyAfterFinal(t *testing.T) {
+	middle, exits := setupRandomExits(t)
+	if err := Pubring.ImportStats(); err != nil {
+		t.Fatal(err)
+	}
+	const n = 60 // no dummy after so many: one in two million
+	for _, tt := range []struct {
+		name   string
+		r      *testRemailer
+		exit   bool
+		method int
+		pooled bool
+	}{
+		{"exit", exits[0], true, 0, true},
+		{"random hop", middle, false, 0, true},
+		{"dummy", exits[0], true, 255, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			flag.NoDummy = true
+			var packets [][]byte
+			for range n {
+				final := newSlotFinal()
+				final.setDeliveryMethod(tt.method)
+				packet, err := encodeMsg([]byte("To: a@example.invalid\n\nhi\n"), []string{tt.r.address}, *final)
+				if err != nil {
+					t.Fatal(err)
+				}
+				packets = append(packets, packet)
+			}
+			pool := actAs(t, tt.r, tt.exit)
+			flag.NoDummy = false
+			t.Cleanup(func() { flag.NoDummy = true })
+			for _, p := range packets {
+				if err := decodeMsg(p, tt.r.secring); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := len(poolFilesNames(t, pool, "m"))
+			if tt.pooled && (got <= n || got > n+n/2) || !tt.pooled && got != 0 {
+				t.Errorf("%d packets gave %d messages in the pool", n, got)
+			}
+		})
+	}
+}

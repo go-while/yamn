@@ -817,11 +817,7 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 				return
 			}
 			stats.outYamn.Add(1)
-			// Decide if we want to inject a dummy
-			if !flag.NoDummy && crandom.Dice() < 55 {
-				dummy("*")
-				stats.outDummy.Add(1)
-			}
+			coverDummy()
 		} // End of local or remote delivery
 	} else if slotData.getPacketType() == 1 {
 		// Decode Exit
@@ -852,7 +848,9 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 				if final.numChunks == 1 {
 					// Need to randhop as we're not an exit
 					// remailer
-					err = randhop(plain)
+					if err = randhop(plain); err == nil {
+						coverDummy()
+					}
 				} else {
 					log.Warn(
 						"Randhopping doesn't support " +
@@ -863,7 +861,9 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 				}
 				return
 			}
-			err = smtpMethod(plain, final)
+			if err = smtpMethod(plain, final); err == nil {
+				coverDummy()
+			}
 		default:
 			log.Warnf(
 				"Unsupported Delivery Method: %d",
@@ -879,6 +879,17 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 		return
 	}
 	return
+}
+
+// coverDummy adds a dummy after one of five packets, whatever became of it.  Were
+// there none after messages that end here, somebody could fill the pool with
+// such ones and be sure that the only other packet to leave is the one they look
+// for.
+func coverDummy() {
+	if !flag.NoDummy && crandom.Dice() < 55 {
+		dummy("*")
+		stats.outDummy.Add(1)
+	}
 }
 
 // smtpMethod is concerned with final-hop processing.
