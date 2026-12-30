@@ -74,6 +74,8 @@ func (chunk *Chunk) Insert(messageid []byte, items []string) error {
 	stamp := time.Now().Add(chunk.expireDays).Format("20060102")
 	if old, err := chunk.db.Get(messageid, nil); err == nil {
 		stamp, _ = chunkItems(old)
+	} else if !errors.Is(err, leveldb.ErrNotFound) {
+		return fmt.Errorf("reading the record: %w", err)
 	}
 	// Synced like the packet ID, or the chunk would be lost after a power
 	// failure: its packet can't be processed again.

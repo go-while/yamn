@@ -209,6 +209,24 @@ func TestRejectedMailLimit(t *testing.T) {
 	}
 }
 
+// TestMailReadErrorStays checks that a mail that can be opened, but not read,
+// because of a bad block for example, isn't rejected either.
+func TestMailReadErrorStays(t *testing.T) {
+	setupTestConfig(t)
+	cfg.Files.Maildir = filepath.Join(t.TempDir(), "Maildir")
+	dir := maildir.Dir(cfg.Files.Maildir)
+	if err := dir.Create(); err != nil {
+		t.Fatal(err)
+	}
+	// A directory can be opened, but reading it as a file fails.
+	if err := os.Mkdir(filepath.Join(cfg.Files.Maildir, "cur", "mail:2,"), 0700); err != nil {
+		t.Skip(err) // Windows has no ":" in names
+	}
+	if _, _, reason, err := readMaildirEntry(dir, "mail"); err == nil || reason != "" {
+		t.Errorf("reason %q, error %v, want an error without a reason", reason, err)
+	}
+}
+
 // TestUnreadableMailStays checks that a mail which can't be opened just now,
 // with too many files open for example, isn't rejected: it may be a packet.
 func TestUnreadableMailStays(t *testing.T) {

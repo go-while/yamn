@@ -641,8 +641,8 @@ func (u *unsavedNotes) finished(filename string) bool { return u.get(filename).f
 // maxMaildirRead caps how many bytes processMail reads from one Maildir file.
 const maxMaildirRead = 1 << 20
 
-// readMaildirEntry opens a Maildir file once, parses its headers and body
-// within maxMaildirRead bytes, and closes it before returning.  An error
+// readMaildirEntry reads a Maildir file, at most maxMaildirRead bytes of it, and
+// parses its headers and body.  An error
 // without a rejectReason is a local problem, such as too many open files.
 func readMaildirEntry(dir maildir.Dir, key string) (head mail.Header, msg []byte, rejectReason string, err error) {
 	filename, err := dir.Filename(key)
@@ -654,7 +654,12 @@ func readMaildirEntry(dir maildir.Dir, key string) (head mail.Header, msg []byte
 		return nil, nil, "", err
 	}
 	defer f.Close()
-	mailMsg, err := mail.ReadMessage(io.LimitReader(f, maxMaildirRead))
+	// Read before it is parsed: an error from here on is the mail's fault.
+	content, err := io.ReadAll(io.LimitReader(f, maxMaildirRead))
+	if err != nil {
+		return nil, nil, "", err
+	}
+	mailMsg, err := mail.ReadMessage(bytes.NewReader(content))
 	if err != nil {
 		return nil, nil, "getting headers failed", err
 	}

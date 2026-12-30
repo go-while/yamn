@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -197,6 +198,16 @@ func TestEvictCountsExistingFiles(t *testing.T) {
 	}
 	if items := storedChunks(t, a1.getMessageID(), 3); countEmpty(items) != 1 {
 		t.Errorf("the record should stay, got %q", items)
+	}
+}
+
+// TestChunkInsertReadError checks that a record that can't be read isn't taken
+// for a new one, which would expire later.
+func TestChunkInsertReadError(t *testing.T) {
+	setupChunkDb(t)
+	ChunkDb.db.Close()
+	if err := ChunkDb.Insert([]byte("message"), []string{"p1", ""}); err == nil || !strings.Contains(err.Error(), "reading the record") {
+		t.Errorf("a closed database: %v", err)
 	}
 }
 
