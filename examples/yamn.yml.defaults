@@ -268,7 +268,8 @@ pool:
     # doesn't hold up the others: up to 50 with direct delivery or tor_socks,
     # else 4, and 4 more over 256 kB. As many are tried again at that time, and
     # as many of those whose mail servers once took too long: up to 162 (or 24)
-    # connections, and 8 (or 4) more for the replies.
+    # connections, and 8 (or 4) more for the replies,
+    # up to 16 with remailer.pingers.
     loop: 300
     # Delete outbound messages older than this many days (a client's after 11
     # at the latest, as remailers refuse older packets). Messages are retried
@@ -319,5 +320,11 @@ remailer:
     # read recorded packets to the keys in it
     key_life: 14
     key_grace: 15
+    # The mail addresses, without a +tag, of the pingers that ask this remailer
+    # for its key, as their operators give them. Their requests have a reply
+    # limit of their own: anybody can send requests in a pinger's name, and with
+    # one a minute use up the limit that otherwise holds (32 replies a day to
+    # one mailbox), so that the pinger never gets the remailer's next key.
+    pingers: []
     # Keep running instead of doing a single pass (same as --daemon)
     daemon: false

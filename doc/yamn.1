@@ -144,7 +144,12 @@ in the pool directory, so it also holds across runs.
 A remailer sends at most 2048 such replies per UTC day in all, and at most
 32 to one mailbox (the address without its +tag).
 The first 64 and 8 are free at once, the others one by one over the day, so a
-few forged requests can't keep a pinger from getting the remailer's key.
+few forged requests can't keep a pinger from getting the remailer's key.  Many
+can, one a minute for example.  Name the pingers' mailboxes in
+.BR remailer.pingers :
+they have limits of their own, 1024 replies to each and 4096 in all, kept in
+.IR .replylimit-pingers ,
+and their replies are sent first.
 .TP
 .B "--meminfo"
 In server mode, log the process's memory use when it starts and with the

@@ -162,6 +162,8 @@ type Config struct {
 		Keylife     int    `yaml:"key_life"`
 		Keygrace    int    `yaml:"key_grace"`
 		Daemon      bool   `yaml:"daemon"`
+		// Mailboxes of pingers, which have a reply limit of their own
+		Pingers []string `yaml:"pingers"`
 	} `yaml:"remailer"`
 	// Warnings about the config file, such as unknown options, to be
 	// logged once logging is set up.
@@ -730,6 +732,11 @@ func (c *Config) validate() error {
 	check(c.Files.Keypins != "" || c.Urls.KeyPinning == "off",
 		"files.keypins is empty; to do without key pinning, set urls.key_pinning to off")
 	errs = append(errs, c.checkPingerKeys()...)
+	for _, p := range c.Remailer.Pingers {
+		local, domain, _ := strings.Cut(p, "@")
+		check(local != "" && domain != "" && !strings.ContainsAny(p, " <>+"),
+			"remailer.pingers must have mail addresses without a name or +tag, not %q", p)
+	}
 	if c.Mail.TorSocks != "" {
 		host, port, err := net.SplitHostPort(c.Mail.TorSocks)
 		n, perr := strconv.Atoi(port)

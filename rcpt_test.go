@@ -112,7 +112,7 @@ func TestRemailerFooQuotedFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldLimiter := fooReplies
-	fooReplies = newReplyLimiter()
+	fooReplies = newReplyLimiter(anyoneLimits)
 	t.Cleanup(func() { fooReplies = oldLimiter })
 	server := newFakeSMTP(t, nil, false, "")
 	if err := remailerFoo("remailer-help", `"victim@example.invalid> NOTIFY=NEVER"@b.example`); err == nil {

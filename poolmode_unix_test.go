@@ -26,7 +26,7 @@ func TestPoolFileModes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Mail.Outfile = true
-	if err := mailBytes([]byte("Subject: x\n\nbody\n"), []string{"a@example.invalid"}); err != nil {
+	if _, err := mailRecipients([]byte("Subject: x\n\nbody\n"), []string{"a@example.invalid"}, smtpTimeout); err != nil {
 		t.Fatal(err)
 	}
 	for _, prefix := range []string{"m", "outfile-"} {

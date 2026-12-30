@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -28,7 +29,7 @@ func TestPoolBatchRepliesCapped(t *testing.T) {
 	}
 	t.Cleanup(func() { smtpDial = oldDial })
 	for i := 0; i < 11; i++ {
-		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n")); err != nil {
+		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n"), false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -37,6 +38,67 @@ func TestPoolBatchRepliesCapped(t *testing.T) {
 	left := slices.DeleteFunc(names, func(name string) bool { return strings.HasPrefix(name, againMark) })
 	if n := dials.Load(); n != 8 || len(left) != 3 {
 		t.Errorf("one batch made %d connections and left %d replies untried, want 8 and 3", n, len(left))
+	}
+}
+
+// TestPingerReplies checks that the replies to pingers are sent, and find room,
+// although others wait.
+func TestPingerReplies(t *testing.T) {
+	server := setupFooReply(t, "")
+	oldLimiter := pingerReplies
+	pingerReplies = newReplyLimiter(pingerLimits)
+	t.Cleanup(func() { pingerReplies = oldLimiter })
+	cfg.Remailer.Pingers = []string{"pinger@example.invalid"}
+	for range maxPooledReplies {
+		if err := writeReplyToPool([]byte("To: x@example.invalid\n\nHelp\n"), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := remailerFoo("remailer-help", "x2@example.invalid"); err == nil {
+		t.Error("a reply to anyone with 32 waiting")
+	}
+	if err := remailerFoo("remailer-help", "pinger+1@example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	sendUnmixed()
+	if got := sentTo(server); !slices.Contains(got, "pinger+1@example.invalid") || len(got) != 1+maxRepliesPerBatch {
+		t.Errorf("sent to %q, want the pinger and %d others", got, maxRepliesPerBatch)
+	}
+	if !fooReplies.allowed("pinger+1@example.invalid") || pingerReplies.allowed("pinger+1@example.invalid") {
+		t.Error("counted in the wrong place")
+	}
+}
+
+// TestReplyBatch checks that replies due for their second try get their turn,
+// the oldest first, however many new ones there are.
+func TestReplyBatch(t *testing.T) {
+	setupTestConfig(t)
+	cfg.Files.Pooldir = t.TempDir()
+	add := func(name string, age time.Duration) {
+		t.Helper()
+		file := filepath.Join(cfg.Files.Pooldir, name)
+		if err := os.WriteFile(file, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, time.Now().Add(-age), time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 6 {
+		add(fmt.Sprintf("r1-%d", i), time.Hour+time.Duration(i)*time.Minute)
+	}
+	add("r1-early", time.Minute)
+	if got := replyBatch(false); !slices.Equal(got, []string{"r1-5", "r1-4", "r1-3", "r1-2", "r1-1", "r1-0"}) {
+		t.Errorf("without new ones: %q", got)
+	}
+	for i := range 10 {
+		add(fmt.Sprintf("r%dnew", i), 0)
+	}
+	if got := replyBatch(false); len(got) != 8 || !slices.Equal(got[:4], []string{"r1-5", "r1-4", "r1-3", "r1-2"}) || got[4] != "r0new" {
+		t.Errorf("with ten new ones: %q", got)
+	}
+	if got := replyBatch(true); len(got) != 0 {
+		t.Errorf("for pingers: %q", got)
 	}
 }
 
@@ -52,7 +114,7 @@ func TestReplySecondTry(t *testing.T) {
 		{[]string{"550 5.1.1 no such user", "250 OK"}, 1},
 	} {
 		server := setupDeliveryTest(t)
-		if err := writeReplyToPool([]byte("To: pinger@example.invalid\n\nkey\n")); err != nil {
+		if err := writeReplyToPool([]byte("To: pinger@example.invalid\n\nkey\n"), false); err != nil {
 			t.Fatal(err)
 		}
 		tries := 0
@@ -108,11 +170,11 @@ func TestReplyStop(t *testing.T) {
 func TestReplyPoolCapped(t *testing.T) {
 	setupTarpitTest(t, time.Second)
 	for i := 0; i < 32; i++ {
-		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n")); err != nil {
+		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n"), false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n")); err == nil {
+	if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n"), false); err == nil {
 		t.Error("a 33rd reply was pooled")
 	}
 	if left, _ := readDir(cfg.Files.Pooldir, "r"); len(left) != 32 {
@@ -126,7 +188,7 @@ func TestReplyPoolCapped(t *testing.T) {
 func TestReplyPoolCapDoesNotBurnQuota(t *testing.T) {
 	setupTarpitTest(t, time.Second)
 	for i := 0; i < maxPooledReplies; i++ {
-		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n")); err != nil {
+		if err := writeReplyToPool([]byte("To: victim@tarpit.example\n\nHelp\n"), false); err != nil {
 			t.Fatal(err)
 		}
 	}

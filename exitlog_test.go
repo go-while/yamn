@@ -159,7 +159,7 @@ func TestReceivedMailErrorsNotLogged(t *testing.T) {
 	}
 	cfg.Files.DestBlock = filepath.Join(t.TempDir(), "dest.blk")
 	oldLimiter := fooReplies
-	fooReplies = newReplyLimiter()
+	fooReplies = newReplyLimiter(anyoneLimits)
 	t.Cleanup(func() { fooReplies = oldLimiter })
 	cfg.Files.Maildir = filepath.Join(t.TempDir(), "Maildir")
 	dir := maildir.Dir(cfg.Files.Maildir)

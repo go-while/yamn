@@ -26,7 +26,7 @@ func setupTarpitTest(t *testing.T, timeout time.Duration) {
 		t.Fatal(err)
 	}
 	oldLimiter := fooReplies
-	fooReplies = newReplyLimiter()
+	fooReplies = newReplyLimiter(anyoneLimits)
 	t.Cleanup(func() { fooReplies = oldLimiter })
 	oldTimeout := smtpTimeout
 	smtpTimeout = timeout

@@ -119,7 +119,7 @@ func TestSingleRunReplyLimitAcrossRuns(t *testing.T) {
 	}
 
 	// A new process: a fresh in-memory limiter, the databases released.
-	fooReplies = newReplyLimiter()
+	fooReplies = newReplyLimiter(anyoneLimits)
 	if ChunkDb != nil {
 		ChunkDb.Close()
 	}

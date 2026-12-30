@@ -26,7 +26,7 @@ func setupFooReply(t *testing.T, block string) *fakeSMTP {
 		t.Fatal(err)
 	}
 	oldLimiter := fooReplies
-	fooReplies = newReplyLimiter()
+	fooReplies = newReplyLimiter(anyoneLimits)
 	t.Cleanup(func() { fooReplies = oldLimiter })
 	return newFakeSMTP(t, nil, false, "")
 }

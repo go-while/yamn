@@ -10,7 +10,7 @@ import (
 )
 
 func TestReplyLimiter(t *testing.T) {
-	l := newReplyLimiter()
+	l := newReplyLimiter(anyoneLimits)
 	day := time.Date(2026, 10, 20, 23, 0, 0, 0, time.UTC)
 	l.now = func() time.Time { return day }
 
@@ -33,7 +33,7 @@ func TestReplyLimiter(t *testing.T) {
 // TestReplyLimiterKeyed checks the hash depends on the per-process key, so
 // it can't be computed (or collided) from outside.
 func TestReplyLimiterKeyed(t *testing.T) {
-	a, b := newReplyLimiter(), newReplyLimiter()
+	a, b := newReplyLimiter(anyoneLimits), newReplyLimiter(anyoneLimits)
 	if a.hash("alice@example.invalid") == b.hash("alice@example.invalid") {
 		t.Error("Limiters with different keys should hash an address differently")
 	}
@@ -54,7 +54,7 @@ func TestRemailerFooReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldLimiter := fooReplies
-	fooReplies = newReplyLimiter()
+	fooReplies = newReplyLimiter(anyoneLimits)
 	t.Cleanup(func() { fooReplies = oldLimiter })
 	server := newFakeSMTP(t, nil, false, "")
 	rcpts := func() []string {
@@ -99,7 +99,7 @@ func TestRemailerFooFailedSendCounted(t *testing.T) {
 		t.Fatal(err)
 	}
 	oldLimiter := fooReplies
-	fooReplies = newReplyLimiter()
+	fooReplies = newReplyLimiter(anyoneLimits)
 	t.Cleanup(func() { fooReplies = oldLimiter })
 
 	// No SMTP server: point the dial at a closed port so sending fails.

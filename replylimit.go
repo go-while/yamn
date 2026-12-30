@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +18,7 @@ import (
 )
 
 // replyLimiter allows one remailer-* reply per address per day (UTC), and
-// at most maxPerMailbox per mailbox and maxReplies in all.  The
+// a number of them per mailbox and in all (replyLimits).  The
 // From address of a request can be forged, so without a limit anyone could
 // make a remailer mail its key or help text to a third party any number of
 // times.  Forged requests can also use the limits up: see open.
@@ -37,28 +38,37 @@ type replyLimiter struct {
 	sent map[uint64]struct{}
 	now  func() time.Time // replaced in tests
 	file string           // where the state is kept, if anywhere
+
+	replyLimits
 }
+
+// replyLimits is how many replies a limiter allows in one UTC day: to all
+// addresses together, and to one mailbox.  first and firstMailbox of them are
+// free from the start of the day.
+type replyLimits struct{ first, all, firstMailbox, mailbox int }
 
 // replyLimitMagic starts the limiter's file: "YRL1", then the 32-byte key,
 // the day (int64) and the 8-byte hashes, all big-endian.
 var replyLimitMagic = []byte("YRL1")
 
-// maxReplies caps the replies a remailer sends in one UTC day, to all
-// addresses together: forged requests can't make it mail more, and the file,
-// rewritten on every reply, stays small (maxReplyLimitFile, about 32 KiB).
-// maxPerMailbox caps them per mailbox, the address without its +tag: a
-// forged From of victim+1, victim+2 ... reaches one inbox.  A go-echolot
-// pinger asks one remailer at most 14 times a day, each time from a new
-// +tag.  Each reply stores two hashes (address and mailbox slot).
-// firstReplies and firstPerMailbox of them are free from the start of the day.
-const (
-	maxReplies        = 2048
-	firstReplies      = 64
-	maxPerMailbox     = 32
-	firstPerMailbox   = 8
-	maxReplyHashes    = 2 * maxReplies
-	maxReplyLimitFile = 4 + 32 + 8 + 8*maxReplyHashes
-)
+// anyoneLimits are for everybody: forged requests can't make a remailer mail
+// more, and the limiter's file, rewritten on every reply, stays small.  The limit
+// for a mailbox, the address without its +tag, is there as a forged From of
+// victim+1, victim+2 ... reaches one inbox.  A go-echolot pinger asks one
+// remailer at most 14 times a day, each time from a new +tag.
+var anyoneLimits = replyLimits{first: 64, all: 2048, firstMailbox: 8, mailbox: 32}
+
+// pingerLimits are for the mailboxes in remailer.pingers, which are ready for
+// that many.  Who wants to keep a pinger from getting the remailer's next key
+// has to send far more forged requests than these.
+var pingerLimits = replyLimits{first: 256, all: 4096, firstMailbox: 64, mailbox: 1024}
+
+// maxHashes is how many hashes a day can have: each reply stores two, of the
+// address and of the mailbox slot.
+func (r replyLimits) maxHashes() int { return 2 * r.all }
+
+// maxFile is the size of the limiter's file with all of them.
+func (r replyLimits) maxFile() int { return len(replyLimitMagic) + 32 + 8 + 8*r.maxHashes() }
 
 // load reads the limiter's state from file and keeps it there from now on.
 // A missing file starts a fresh limiter; a damaged or oversized one is
@@ -75,12 +85,12 @@ func (l *replyLimiter) load(file string) error {
 		return err
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxReplyLimitFile+1))
+	b, err := io.ReadAll(io.LimitReader(f, int64(l.maxFile())+1))
 	if err != nil {
 		return err
 	}
-	if len(b) > maxReplyLimitFile {
-		return fmt.Errorf("%s is over %d bytes, starting a new one", file, maxReplyLimitFile)
+	if len(b) > l.maxFile() {
+		return fmt.Errorf("%s is over %d bytes, starting a new one", file, l.maxFile())
 	}
 	if len(b) < len(replyLimitMagic)+32+8 || !bytes.HasPrefix(b, replyLimitMagic) ||
 		(len(b)-len(replyLimitMagic)-40)%8 != 0 {
@@ -114,11 +124,12 @@ func (l *replyLimiter) save() error {
 	return writeFileAtomic(l.file, b, 0600)
 }
 
-func newReplyLimiter() *replyLimiter {
+func newReplyLimiter(limits replyLimits) *replyLimiter {
 	return &replyLimiter{
-		key:  crandom.Randbytes(32),
-		sent: make(map[uint64]struct{}),
-		now:  time.Now,
+		key:         crandom.Randbytes(32),
+		sent:        make(map[uint64]struct{}),
+		now:         time.Now,
+		replyLimits: limits,
 	}
 }
 
@@ -176,7 +187,7 @@ func mailboxOf(addr string) string {
 // caller holds l.mu.
 func (l *replyLimiter) mailboxSlot(addr string) (uint64, bool) {
 	mailbox := mailboxOf(addr)
-	for i := range l.open(mailbox, firstPerMailbox, maxPerMailbox) {
+	for i := range l.open(mailbox, l.firstMailbox, l.mailbox) {
 		h := l.hash(fmt.Sprintf("\x00%s\x00%d", mailbox, i))
 		if _, used := l.sent[h]; !used {
 			return h, true
@@ -191,7 +202,7 @@ func (l *replyLimiter) allowed(addr string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.rollover()
-	if len(l.sent)+2 > 2*l.open("", firstReplies, maxReplies) {
+	if len(l.sent)+2 > 2*l.open("", l.first, l.all) {
 		return false
 	}
 	if _, done := l.sent[l.hash(addr)]; done {
@@ -214,5 +225,23 @@ func (l *replyLimiter) record(addr string) error {
 	return l.save()
 }
 
-// fooReplies limits replies to remailer-* requests.
-var fooReplies = newReplyLimiter()
+// fooReplies limits replies to remailer-* requests, pingerReplies those to the
+// mailboxes in remailer.pingers.
+var (
+	fooReplies    = newReplyLimiter(anyoneLimits)
+	pingerReplies = newReplyLimiter(pingerLimits)
+)
+
+// isPinger reports whether addr is, apart from a +tag, in remailer.pingers.
+func isPinger(addr string) bool {
+	mailbox := mailboxOf(addr)
+	return slices.ContainsFunc(cfg.Remailer.Pingers, func(p string) bool { return mailboxOf(p) == mailbox })
+}
+
+// repliesTo returns the limiter for replies to addr.
+func repliesTo(addr string) *replyLimiter {
+	if isPinger(addr) {
+		return pingerReplies
+	}
+	return fooReplies
+}

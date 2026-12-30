@@ -25,7 +25,7 @@ func TestReplyLimitOverDay(t *testing.T) {
 		{"one mailbox", time.Hour, func(i int) string { return fmt.Sprintf("pinger+x%d@example.invalid", i) }, "pinger+%d@example.invalid", 32, 20},
 		{"all", 43 * time.Second, func(i int) string { return fmt.Sprintf("x%d@example.invalid", i) }, "pinger%d@example.invalid", 2048, 1800},
 	} {
-		l := newReplyLimiter()
+		l := newReplyLimiter(anyoneLimits)
 		now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
 		l.now = func() time.Time { return now }
 		ask := func(addr string) bool {
@@ -54,11 +54,51 @@ func TestReplyLimitOverDay(t *testing.T) {
 	}
 }
 
+// TestPingerLimit checks that a pinger in remailer.pingers gets the remailer's
+// key within the 48 hours before the old one expires, although somebody sends a
+// forged request every minute, and that its mail is recognized.
+func TestPingerLimit(t *testing.T) {
+	setupTestConfig(t)
+	cfg.Remailer.Pingers = []string{"Pinger@example.invalid"}
+	if !isPinger("pinger+a1@Example.invalid") || isPinger("pinger2@example.invalid") {
+		t.Fatal("the wrong mailbox counts as a pinger's")
+	}
+	pinger, anyone := newReplyLimiter(pingerLimits), newReplyLimiter(anyoneLimits)
+	for _, tt := range []struct {
+		name     string
+		l        *replyLimiter
+		min, max int // answers in 48 hours, with a request every two hours
+	}{{"in remailer.pingers", pinger, 6, 24}, {"not named", anyone, 0, 5}} {
+		now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+		tt.l.now = func() time.Time { return now }
+		n, answers := 0, 0
+		ask := func() bool {
+			n++
+			addr := fmt.Sprintf("pinger+%d@example.invalid", n)
+			if !tt.l.allowed(addr) {
+				return false
+			}
+			tt.l.record(addr)
+			return true
+		}
+		for minute := range 48 * 60 {
+			now = now.Add(time.Minute)
+			if minute%120 == 60 && ask() {
+				answers++
+			}
+			ask() // a forged one
+		}
+		if answers < tt.min || answers > tt.max {
+			t.Errorf("%s: %d answers with one forged request a minute, want %d to %d", tt.name, answers, tt.min, tt.max)
+		}
+	}
+}
+
 // TestReplyLimitMailbox checks that forged From addresses with different
-// +tags get at most maxPerMailbox replies a day into one inbox, while other
+// +tags get at most 32 replies a day into one inbox, while other
 // mailboxes are unaffected.
 func TestReplyLimitMailbox(t *testing.T) {
-	l := newReplyLimiter()
+	l := newReplyLimiter(anyoneLimits)
 	l.now = endOfDay
 	for i := 1; i <= 32; i++ {
 		a := fmt.Sprintf("victim+%d@example.invalid", i)
@@ -86,7 +126,7 @@ func TestReplyLimitMailbox(t *testing.T) {
 func TestReplyLimitOnionSubdomain(t *testing.T) {
 	onion := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2.onion"
 	other := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2.onion"
-	l := newReplyLimiter()
+	l := newReplyLimiter(anyoneLimits)
 	l.now = endOfDay
 	for i := 1; i <= 32; i++ {
 		a := fmt.Sprintf("victim@s%d.%s", i, onion)

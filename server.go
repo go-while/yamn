@@ -87,8 +87,10 @@ func loopServer() (err error) {
 	// The once-a-day limit on remailer-* replies also holds across runs.
 	// Read it only now: holding the database locks, no other remailer on
 	// these files can write it until this one ends.
-	if err := fooReplies.load(filepath.Join(cfg.Files.Pooldir, ".replylimit")); err != nil {
-		log.Warnf("remailer-* reply limit: %s", err)
+	for name, limiter := range map[string]*replyLimiter{".replylimit": fooReplies, ".replylimit-pingers": pingerReplies} {
+		if err := limiter.load(filepath.Join(cfg.Files.Pooldir, name)); err != nil {
+			log.Warnf("remailer-* reply limit: %s", err)
+		}
 	}
 
 	// Expire old entries in the ID Log
@@ -1061,7 +1063,7 @@ func remailerFoo(subject, from string) (err error) {
 		return
 	}
 	// The From header can be forged, so reply at most once a day per address.
-	if !fooReplies.allowed(sender) {
+	if !repliesTo(sender).allowed(sender) {
 		log.Tracef("already replied to %s today, ignoring %q", sender, subject)
 		err = errors.New("ignoring a remailer-* request: already replied to this sender today")
 		return
@@ -1169,7 +1171,7 @@ func remailerFoo(subject, from string) (err error) {
 	}
 	// The reply is sent from the pool, so a slow mail server can't hold up
 	// the processing of incoming mail.
-	if err = writeReplyToPool(msg); err != nil {
+	if err = writeReplyToPool(msg, isPinger(sender)); err != nil {
 		log.Tracef("unable to pool the reply to %q", subject)
 		err = fmt.Errorf("unable to pool the remailer-* reply: %w", err)
 		return
@@ -1177,7 +1179,7 @@ func remailerFoo(subject, from string) (err error) {
 	// Count the reply only after it's pooled, before it's sent.  Its address
 	// may belong to a mail server that never answers, and each request would
 	// cost a send.
-	if rerr := fooReplies.record(sender); rerr != nil {
+	if rerr := repliesTo(sender).record(sender); rerr != nil {
 		log.Warnf("Saving the remailer-* reply limit: %s", rerr)
 	}
 	return

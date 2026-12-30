@@ -90,13 +90,10 @@ func sendMix() {
 
 // sendUnmixed sends what isn't part of the mix: the retries that are due and
 // remailer-* replies, which aren't anonymous.  At most maxRepliesPerBatch
-// replies go at a time: their From can be forged to name mail servers that
-// never answer.
+// replies go at a time, and as many to remailer.pingers: their From can be
+// forged to name mail servers that never answer.
 func sendUnmixed() {
-	replies := dueReplies()
-	if len(replies) > maxRepliesPerBatch {
-		replies = replies[:maxRepliesPerBatch]
-	}
+	replies := append(replyBatch(true), replyBatch(false)...)
 	var wg sync.WaitGroup
 	wg.Go(func() { sendPoolFiles(replies, 0) })
 	// Start no retry later than this, so that newer ones get their turn.
@@ -106,10 +103,10 @@ func sendUnmixed() {
 	wg.Wait()
 }
 
-// maxRepliesPerBatch is how many remailer-* replies are sent at a time.
-// They take about one smtpTimeout at most, or two with a relay (see
-// poolWorkers); the rest wait for the next time.  At this rate those of a whole
-// day (maxReplies) get through.
+// maxRepliesPerBatch is how many remailer-* replies are sent at a time, one
+// after the other with fewer workers.  With direct delivery each
+// takes a minute or two at most (firstTimeout, and the same again for the text);
+// the rest wait for the next time.
 const maxRepliesPerBatch = 8
 
 // A message whose delivery fails for now leaves the mix: its file is renamed
@@ -339,47 +336,59 @@ func sendFiles(filenames []string, workers int, start time.Time, limit time.Dura
 // At most maxPooledReplies remailer-* replies wait in the pool: they leave
 // maxRepliesPerBatch per batch, and under a flood of forged requests more
 // would only grow the pool and keep a genuine reply waiting for days.
-func writeReplyToPool(msg []byte) error {
-	if waiting, _ := splitReplies(); len(waiting) >= maxPooledReplies {
-		return fmt.Errorf("%d replies already wait to be sent", len(waiting))
+// Those to remailer.pingers have room of their own.
+func writeReplyToPool(msg []byte, pinger bool) error {
+	prefix := "r"
+	if pinger {
+		prefix = pingerMark
 	}
-	_, err := writePoolFile("r", msg)
+	if n := len(poolReplies(pinger, false)); n >= maxPooledReplies {
+		return fmt.Errorf("%d replies already wait to be sent", n)
+	}
+	_, err := writePoolFile(prefix, msg)
 	return err
 }
 
 const maxPooledReplies = 32
 
-// againMark starts the names of replies that get their second try.
-const againMark = "r1-"
+// The names of replies start with "r", or with pingerMark if they go to one of
+// remailer.pingers.  For the second try, againMark takes the place of the "r".
+const (
+	pingerMark = "rp-"
+	againMark  = "r1-"
+)
 
-// splitReplies returns the pooled replies that weren't tried yet, and those
-// that wait for their second try.
-func splitReplies() (first, again []string) {
-	names, _ := readDir(cfg.Files.Pooldir, "r")
-	for _, name := range names {
-		if strings.HasPrefix(name, againMark) {
-			again = append(again, name)
-		} else {
-			first = append(first, name)
+// poolReplies returns the pooled replies to pingers or to others that weren't
+// tried yet, or that wait for their second try.
+func poolReplies(pingers, again bool) (names []string) {
+	names, _ = readDir(cfg.Files.Pooldir, "r")
+	return slices.DeleteFunc(names, func(name string) bool {
+		rest, second := strings.CutPrefix(name, againMark)
+		if second {
+			name = "r" + rest
 		}
-	}
-	return
+		return second != again || strings.HasPrefix(name, pingerMark) != pingers
+	})
 }
 
-// dueReplies returns the replies to be sent now: the new ones, and then those
-// whose first try was retryWait ago.
-func dueReplies() []string {
-	due, again := splitReplies()
-	for _, name := range again {
+// replyBatch returns the replies to pingers or to others to be sent now.  Up to
+// half of them are those whose first try was retryWait ago, the oldest first, or
+// more if there are fewer new ones.
+func replyBatch(pingers bool) []string {
+	first := poolReplies(pingers, false)
+	tried := make(map[string]time.Time)
+	again := slices.DeleteFunc(poolReplies(pingers, true), func(name string) bool {
 		info, err := os.Stat(path.Join(cfg.Files.Pooldir, name))
 		if err != nil {
-			continue
+			return true
 		}
-		if age := time.Since(info.ModTime()); age < 0 || age >= retryWait {
-			due = append(due, name)
-		}
-	}
-	return due
+		tried[name] = info.ModTime()
+		age := time.Since(info.ModTime())
+		return age >= 0 && age < retryWait
+	})
+	slices.SortFunc(again, func(a, b string) int { return tried[a].Compare(tried[b]) })
+	n := min(len(again), max(maxRepliesPerBatch/2, maxRepliesPerBatch-len(first)))
+	return append(again[:n], first[:min(len(first), maxRepliesPerBatch-n)]...)
 }
 
 // replyAgain keeps a reply that couldn't be delivered for a second try, as a
@@ -388,7 +397,7 @@ func dueReplies() []string {
 // the first, apart from those, so that a flood of forged requests to servers
 // that don't answer takes no more room from the others.
 func replyAgain(filename string) bool {
-	if _, again := splitReplies(); strings.HasPrefix(filename, againMark) || len(again) >= maxPooledReplies {
+	if strings.HasPrefix(filename, againMark) || len(poolReplies(strings.HasPrefix(filename, pingerMark), true)) >= maxPooledReplies {
 		return false
 	}
 	old, now := path.Join(cfg.Files.Pooldir, filename), time.Now()
@@ -425,7 +434,7 @@ func sendReplyFile(filename string) {
 		log.Warnf("Reply %s has no valid To: %s", filename, err)
 		return
 	}
-	if err = mailBytes(content, []string{to.Address}); err != nil {
+	if _, err = mailRecipients(content, []string{to.Address}, min(smtpTimeout, firstTimeout)); err != nil {
 		if temporary := !errors.Is(err, errPermanent); temporary && stopping() {
 			kept = true // as it is: this was no try
 			log.Infof("Reply %s waits for the next start: %s", filename, logKinds(err))

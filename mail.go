@@ -841,13 +841,6 @@ func withoutAddresses(all, remove []string) (left []string) {
 	return
 }
 
-// mailBytes mails payload to sendTo and reports whether that worked; see
-// mailRecipients.
-func mailBytes(payload []byte, sendTo []string) error {
-	_, err := mailRecipients(payload, sendTo, smtpTimeout)
-	return err
-}
-
 // mailRecipients mails payload to sendTo with the configured method, and
 // returns the recipients that are done with: those that got the message and
 // those refused for good.  The error is nil when every recipient is done and

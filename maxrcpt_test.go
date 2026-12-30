@@ -116,7 +116,7 @@ func TestRemailerConfMaxRecipients(t *testing.T) {
 	t.Cleanup(func() { fooReplies = oldLimiter })
 	for limit, want := range map[int]string{10: "Maximum recipients: 10\n", 0: "Maximum recipients: unlimited\n"} {
 		cfg.Mail.MaxRecipients = limit
-		fooReplies = newReplyLimiter()
+		fooReplies = newReplyLimiter(anyoneLimits)
 		cfg.Files.Pooldir = t.TempDir()
 		server := newFakeSMTP(t, nil, false, "")
 		if err := remailerFoo("remailer-conf", "someone@example.invalid"); err != nil {
@@ -144,7 +144,7 @@ func TestRemailerConfHeaders(t *testing.T) {
 	t.Cleanup(func() { fooReplies = oldLimiter })
 	for _, exit := range []bool{true, false} {
 		cfg.Remailer.Exit = exit
-		fooReplies = newReplyLimiter()
+		fooReplies = newReplyLimiter(anyoneLimits)
 		cfg.Files.Pooldir = t.TempDir()
 		server := newFakeSMTP(t, nil, false, "")
 		if err := remailerFoo("remailer-conf", "someone@example.invalid"); err != nil {
