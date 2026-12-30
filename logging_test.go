@@ -60,3 +60,18 @@ func TestClientChainNotLogged(t *testing.T) {
 		t.Errorf("The chain should be logged at debug level:\n%s", buf.String())
 	}
 }
+
+// TestLogLines checks that text from outside in a log entry can't pass as
+// another entry or control the terminal.
+func TestLogLines(t *testing.T) {
+	var buf bytes.Buffer
+	oldLogger, oldOutput := log.Current, stdlog.Writer()
+	t.Cleanup(func() { log.Current = oldLogger; stdlog.SetOutput(oldOutput) })
+	stdlog.SetOutput(logLines{&buf})
+	log.Current = log.StdLogger{Level: log.InfoLevel}
+	log.Info("reply: a\tb\r\x1b[2J\u009b\u202e \xff\n2026/12/30 10:00:00 J\u00f6rg")
+	const want = "reply: a\tb\\r\\x1b[2J\\u009b\\u202e \ufffd\n\t2026/12/30 10:00:00 J\u00f6rg\n"
+	if got := buf.String(); !strings.HasSuffix(got, want) || strings.Count(got, "\n") != 2 {
+		t.Errorf("got %q, want it to end with %q", got, want)
+	}
+}

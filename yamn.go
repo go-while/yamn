@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"io"
 	stdlog "log"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/Masterminds/log-go"
 	"github.com/crooks/jlog"
@@ -91,11 +94,12 @@ func main() {
 			fmt.Fprintf(os.Stderr, "%s: Error opening logfile: %v", cfg.Files.Logfile, err)
 			os.Exit(1)
 		}
-		stdlog.SetOutput(logfile)
+		stdlog.SetOutput(logLines{logfile})
 		log.Current = log.StdLogger{Level: loglevel}
 	} else if cfg.General.LogToJournal {
 		log.Current = jlog.NewJournal(loglevel)
 	} else {
+		stdlog.SetOutput(logLines{os.Stderr})
 		log.Current = log.StdLogger{Level: loglevel}
 	}
 
@@ -175,6 +179,32 @@ func main() {
 		// Flush the outbound pool
 		poolOutboundSend()
 	}
+}
+
+// logLines writes log entries to w, with control characters escaped and all
+// lines of an entry but the first indented.  Entries can hold text from
+// strangers, such as header names and the replies of mail servers: it must
+// not look like an entry of its own, or control the operator's terminal.
+type logLines struct{ w io.Writer }
+
+// Write gets one entry, with a newline at its end.
+func (l logLines) Write(entry []byte) (int, error) {
+	var b strings.Builder
+	for _, r := range strings.TrimSuffix(string(entry), "\n") {
+		switch {
+		case r == '\n':
+			b.WriteString("\n\t")
+		case r == '\t' || strconv.IsPrint(r):
+			b.WriteRune(r)
+		default:
+			b.WriteString(strings.Trim(strconv.QuoteRuneToASCII(r), "'"))
+		}
+	}
+	b.WriteByte('\n')
+	if _, err := io.WriteString(l.w, b.String()); err != nil {
+		return 0, err
+	}
+	return len(entry), nil
 }
 
 // openLogFile opens the log file for appending.  A new one is only readable
