@@ -19,9 +19,9 @@ import (
 	//"github.com/codahale/blake2"
 )
 
-// clientOutput receives notices for the user of the client.  Tests replace
-// it.
-var clientOutput io.Writer = os.Stderr
+// clientOutput receives notices for the user of the client, which can quote
+// the message.  Tests replace it.
+var clientOutput io.Writer = logLines{os.Stderr}
 
 // readMessageFile reads the plaintext message to be sent from a file.
 func readMessageFile(filename string) []byte {

@@ -391,6 +391,10 @@ func readStats(r io.Reader, name string, warn warnFunc) (generated time.Time, ro
 // into its fields: name, latency history, latency, uptime history, uptime.
 func parseStatsRow(elements []string, warn warnFunc) (row statsRow, ok bool) {
 	row.name = elements[0]
+	if !ValidName(row.name) {
+		warn("%.80q: Invalid remailer name in the stats", row.name)
+		return
+	}
 	// Element 2 is Latency in the format (hrs:mins)
 	lat := strings.Split(elements[2], ":")
 	if len(lat) != 2 {
@@ -556,11 +560,16 @@ func readPubring(r io.Reader, now time.Time, useExpired bool, warn warnFunc) (re
 				continue
 			}
 			if !ValidName(elements[0]) {
-				warn("%q: Invalid remailer name. Ignoring key.", elements[0])
+				warn("%.80q: Invalid remailer name. Ignoring key.", elements[0])
 				continue
 			}
 			if !ValidAddress(elements[1]) {
-				warn("%s: Invalid remailer address %q. Ignoring key.", elements[0], elements[1])
+				warn("%s: Invalid remailer address %.80q. Ignoring key.", elements[0], elements[1])
+				continue
+			}
+			keyid, err := hex.DecodeString(elements[2])
+			if err != nil {
+				warn("%s: Keyid in header is not hex", elements[0])
 				continue
 			}
 			if !validField(elements[3]) || !validField(elements[4]) {
@@ -598,12 +607,7 @@ func readPubring(r io.Reader, now time.Time, useExpired bool, warn warnFunc) (re
 			}
 			rem = new(Remailer)
 			rem.name = elements[0]
-			rem.Keyid, err = hex.DecodeString(elements[2])
-			if err != nil {
-				// keyid is not valid hex
-				warn("Keyid in header is not hex")
-				continue
-			}
+			rem.Keyid = keyid
 			rem.from = from
 			rem.until = until
 			rem.version = elements[3]
@@ -667,10 +671,10 @@ func readPubring(r io.Reader, now time.Time, useExpired bool, warn warnFunc) (re
 }
 
 // ValidName reports whether name can be a remailer name: lowercase letters
-// and digits.  Chains, stats and Get refer to remailers by name, so it
-// mustn't contain "@", "," or "%", nor be "*".
+// and digits, at most maxField.  Chains, stats and Get refer to remailers by
+// name, so it mustn't contain "@", "," or "%", nor be "*".
 func ValidName(name string) bool {
-	if name == "" {
+	if name == "" || len(name) > maxField {
 		return false
 	}
 	for _, c := range name {

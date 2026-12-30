@@ -1,9 +1,11 @@
 package keymgr
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -45,15 +47,48 @@ func TestKeyringLimits(t *testing.T) {
 	if err := CheckStats(testStats(time.Hour, rows...)); err == nil {
 		t.Error("stats of 1001 remailers are accepted")
 	}
-	long := make([]byte, 65)
-	for i := range long {
-		long[i] = '1'
-	}
-	for _, version := range []string{"4:\r0", "4:\x1b[2J", string(long)} {
+	long := strings.Repeat("1", 65)
+	for _, version := range []string{"4:\r0", "4:\x1b[2J", long} {
 		k := pi.alpha
 		k.version = version
 		if err := CheckPubring(testPubring(k)); err == nil {
 			t.Errorf("a key with the version %q is accepted", version)
+		}
+	}
+	// Names go into the pin file and into replies to remailer-conf.
+	for name, ok := range map[string]bool{long[1:]: true, long: false, "\x1b[2J": false} {
+		k := pi.alpha
+		k.name = name
+		if err := CheckPubring(testPubring(k)); (err == nil) != ok {
+			t.Errorf("a key with the name %q: %v, want accepted %v", name, err, ok)
+		}
+		_, rows, err := readStats(bytes.NewReader(testStats(time.Hour, name+" 10 100")), "test", func(string, ...any) {})
+		if err != nil || (len(rows) == 1) != ok {
+			t.Errorf("stats for the name %q: %v %v, want accepted %v", name, rows, err, ok)
+		}
+	}
+}
+
+// TestKeyringWarnings checks that what a pinger wrote is reported without its
+// control characters, and not at length.
+func TestKeyringWarnings(t *testing.T) {
+	pi := newPinImport(t)
+	bad := pi.alpha
+	bad.from, bad.to = "2020-01-01", "2020-01-15"
+	var said []string
+	note := func(format string, a ...any) { said = append(said, fmt.Sprintf(format, a...)) }
+	ring := strings.Replace(string(testPubring(bad)), bad.keyid(), "\x1b[2J"+strings.Repeat("x", 1000), 1) +
+		strings.Repeat("n", 1000) + "\x1b[2J a@example.org 00 4 E 2020-01-01 2020-01-15\n"
+	if _, err := readPubring(strings.NewReader(ring), time.Now(), false, note); err != nil {
+		t.Fatal(err)
+	}
+	readStats(bytes.NewReader(testStats(time.Hour, "\x1b[2J"+strings.Repeat("s", 1000)+" 10 100")), "test", note)
+	if len(said) != 3 {
+		t.Errorf("%d warnings, want one per entry: %q", len(said), said)
+	}
+	for _, s := range said {
+		if strings.Contains(s, "\x1b") || len(s) > 200 {
+			t.Errorf("reported as %q", s)
 		}
 	}
 }
