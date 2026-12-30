@@ -494,9 +494,9 @@ func poolOutboundSend() (err error) {
 }
 
 // clientMaxAge is how many days a client's packets can wait for --send.
-// Remailers refuse them after 14 (remailer.max_age), and the dates in a packet
-// are up to 3 days older than the packet.
-const clientMaxAge = 11
+// Remailers refuse them after 7 (remailer.max_age), the dates in a packet are up
+// to 3 days older than the packet, and it needs some time on its way.
+const clientMaxAge = 3
 
 // emailPoolFile tries to email a given file from the Pool.  The file is then
 // deleted, unless it has to be tried again.  It reports whether that's to be

@@ -271,8 +271,8 @@ pool:
     # connections, and 8 (or 4) more for the replies,
     # up to 16 with remailer.pingers.
     loop: 300
-    # Delete outbound messages older than this many days (a client's after 11
-    # at the latest, as remailers refuse older packets). Messages are retried
+    # Delete outbound messages older than this many days (a client's after 3
+    # at the latest: by then remailers may refuse its packets). Messages are retried
     # until then after a temporary failure (4xx reply, network or DNS error):
     # after 15 minutes, after 30, then every hour, and after nine failures
     # every four hours. They have left the mix then and don't count for size
@@ -305,21 +305,22 @@ remailer:
     max_size: 0
     # Days packet IDs are remembered for replay protection. Must be at least
     # max_age + 1; shorter values are raised to max_age + 2.
-    id_expire: 16
+    id_expire: 9
     # Days a partly received multi-chunk message is kept
     chunk_expire: 7
     # Most chunks (up to 18 kB each) kept from partly received messages, about
     # 200 MB on disk. While it's reached, a new chunk drops the partly
     # received message that arrived first; 0 means no limit
     chunk_limit: 10000
-    # Reject packets older than this many days
-    max_age: 14
-    # Days a remailer key is valid, and how long it's kept after expiring: at
-    # least max_age + 1 days, as packets to it still arrive until then (shorter
-    # values are raised to that). Whoever gets hold of the secret keyring can
-    # read recorded packets to the keys in it
+    # Reject packets older than this many days. Somebody who holds a packet back
+    # can tell it from the others by its dates and keys, the easier the older it is
+    max_age: 7
+    # Days a remailer key is valid, and how long it's kept after its last day, for
+    # packets that are still on their way (at least 1). Not longer than needed:
+    # a packet to an old key can be told from all others, and whoever gets hold
+    # of the secret keyring can read recorded packets to the keys in it
     key_life: 14
-    key_grace: 15
+    key_grace: 2
     # The mail addresses, without a +tag, of the pingers that ask this remailer
     # for its key, as their operators give them. Their requests have a reply
     # limit of their own: anybody can send requests in a pinger's name, and with

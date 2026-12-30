@@ -605,17 +605,18 @@ func (f *Flags) newConfig() *Config {
 	c.Remailer.MaxSize = 0 // Max exit message size in kB, 0 = no limit
 	// Keep packet IDs longer than packets are accepted (max_age), so a
 	// packet can't be replayed after its ID expires.
-	c.Remailer.IDexp = 16
+	c.Remailer.IDexp = 9
 	// The chunks of a message are sent together and arrive within hours.
 	// Mixmaster keeps partial messages for about a week too.
 	c.Remailer.ChunkExpire = 7
 	// At most this many partial chunk files, up to 17910 bytes each (about
 	// 200 MB on disk in all).  A 1 MB message has 56.
 	c.Remailer.ChunkLimit = 10000
-	// Discard messages if packet timestamp exceeds this age in days
-	c.Remailer.MaxAge = 14
+	// Discard messages if packet timestamp exceeds this age in days: a packet
+	// that somebody has held back stands out more, the older it is.
+	c.Remailer.MaxAge = 7
 	c.Remailer.Keylife = 14
-	c.Remailer.Keygrace = 15
+	c.Remailer.Keygrace = 2
 	c.Remailer.Daemon = false
 	return c
 }

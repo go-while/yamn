@@ -238,10 +238,14 @@ With
 in the config yamn only warns and leaves the pool to the daemon, as flushing it
 would undo the mixing.
 .IP
-A client's mails that have waited for more than 11 days are deleted, not sent:
-remailers refuse old packets.  The dates in a packet are close to when it was
-encrypted, so send within a day or two, or the remailers it passes can tell it
-from the others.  A message in several packets can be lost if some of them come
+A client's mails that have waited for more than 3 days are deleted, not sent:
+remailers refuse packets whose date is older than a week, and that can be three
+days before the packet was made.  They can't read a packet any more two days after
+the last day of the key it was made for, however new it is.  Both counts from when
+it was encrypted, not from an
+.BR --import .
+And whoever sees an old packet, the remailers it passes or anybody who reads the
+mail between them, can tell it from the others.  So send the same day or the next.  A message in several packets can be lost if some of them come
 much later than the others: exits keep an incomplete message for about a week by
 default.
 .TP
@@ -379,7 +383,7 @@ from a backup, nor delete
 .IR idlog .
 Without its last entries, packets of the last
 .B remailer.max_age
-days (14) go through a second time, and whoever kept a copy of one can send it
+days (7) go through a second time, and whoever kept a copy of one can send it
 again and see where it goes.  An old pool sends its messages again.  If the list
 is lost or damaged, the only remedy is new keys: move
 .I secring.mix

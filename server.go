@@ -99,6 +99,7 @@ func loopServer() (err error) {
 	chunkClean()
 	// Complain about poor configs
 	nagOperator()
+	keyDay := time.Now().UTC().Day()
 	startupKeys(secret)
 
 	log.Infof("Secret keyring contains %d keys", secret.Count())
@@ -156,12 +157,10 @@ func loopServer() (err error) {
 			break
 		}
 
+		dailyKeyCheck(secret, &keyDay, time.Now())
 		// Midnight events
 		if time.Now().Day() != dayOfMonth {
 			log.Info("Performing midnight events")
-			// Remove expired keys from memory and rewrite a
-			// secring file without expired keys.
-			maintain("The key check", func() { ensureKey(secret) })
 			// Expire entries in the ID Log
 			maintain("Expiring old packet IDs", idLogExpire)
 			// Expire entries in the chunker
@@ -342,6 +341,16 @@ func ensureKey(secret *keymgr.Secring) bool {
 		return true
 	}
 	return false
+}
+
+// dailyKeyCheck removes expired keys, also from the secring file, when a new UTC
+// day has begun: that's when they end.  The local midnight can be almost a day
+// later.  It also updates key.txt, if that wasn't possible at the start.
+func dailyKeyCheck(secret *keymgr.Secring, day *int, now time.Time) {
+	if today := now.UTC().Day(); today != *day {
+		maintain("The key check", func() { startupKeys(secret) })
+		*day = today
+	}
 }
 
 // hourlyKeyCheck makes the next key as soon as the current one has 48 hours
@@ -661,14 +670,15 @@ func replayLogDays() int {
 }
 
 // keyGraceDays returns how many days a secret key is kept after its last day.
-// Packets to it still arrive until they are max_age days old, and they could
-// not be read with a shorter key_grace.
+// The key ID is readable in each packet.  Nobody encrypts to a key after its last
+// day, so a packet to an old one can be told from all others, and somebody who
+// has held it back could follow it from remailer to remailer.
 func keyGraceDays() int {
-	minimum := cfg.Remailer.MaxAge + 1
+	const minimum = 1
 	if cfg.Remailer.Keygrace < minimum {
 		log.Warnf(
-			"remailer.key_grace (%d days) must be at least remailer.max_age+1 (%d), or packets are lost. Using %d days.",
-			cfg.Remailer.Keygrace, minimum, minimum,
+			"remailer.key_grace (%d days) must be at least %d, or packets are lost.",
+			cfg.Remailer.Keygrace, minimum,
 		)
 		return minimum
 	}

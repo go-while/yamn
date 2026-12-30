@@ -221,6 +221,40 @@ func TestHourlyKeyCheck(t *testing.T) {
 	}
 }
 
+// TestDailyKeyCheck checks that old keys go when a day ends in UTC, wherever the
+// remailer is.
+func TestDailyKeyCheck(t *testing.T) {
+	setupTestConfig(t)
+	cet := time.FixedZone("CET", 3600)
+	day := 14
+	for _, tt := range []struct {
+		now  time.Time
+		want int // keys: a check makes one if there is none
+	}{{time.Date(2026, 12, 15, 0, 30, 0, 0, cet), 0}, {time.Date(2026, 12, 15, 1, 0, 0, 0, cet), 1}} {
+		s := newTestSecring()
+		dailyKeyCheck(s, &day, tt.now)
+		if n := s.Count(); n != tt.want {
+			t.Errorf("%s: %d keys, want %d", tt.now, n, tt.want)
+		}
+		if tt.want == 0 {
+			continue
+		}
+		// The settings have changed, and key.txt couldn't be read at the start.
+		want, err := os.ReadFile(cfg.Files.Pubkey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version := " " + strings.Fields(string(want))[3] + " "
+		if err := os.WriteFile(cfg.Files.Pubkey, bytes.Replace(want, []byte(version), []byte(" old "), 1), 0600); err != nil {
+			t.Fatal(err)
+		}
+		dailyKeyCheck(s, &day, tt.now.AddDate(0, 0, 1))
+		if got, err := os.ReadFile(cfg.Files.Pubkey); err != nil || !bytes.Equal(got, want) || s.Count() != 1 {
+			t.Errorf("%d keys, key.txt is %q (error %v), want %q", s.Count(), got, err, want)
+		}
+	}
+}
+
 // TestDiskErrorAtMidnight checks that a remailer that can't write its key
 // files at midnight goes on with those it has.
 func TestDiskErrorAtMidnight(t *testing.T) {

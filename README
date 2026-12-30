@@ -60,8 +60,8 @@ yamn --mail --send --keep-from --keep-reply-to msg.txt
 Encrypt on one machine, send from another
 yamn --mail --stdout msg.txt > out.mbox      (first machine)
 yamn --import --send < out.mbox              (second machine)
-Do the second step within a day or two: remailers can tell old packets from
-the others, and refuse them after about two weeks.
+Do the second step the same day or the next: old packets can be told from the
+others, and remailers can't read them any more a few days later.
 
 Perform remailer functions
 yamn --remailer

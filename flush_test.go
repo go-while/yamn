@@ -36,7 +36,7 @@ func TestClientSendDropped(t *testing.T) {
 	server := setupMXDelivery(t, nil)
 	server.rcptReply = map[string]string{"refused@example.invalid": "550 5.7.1 go away"}
 	date := func(days int) string { return time.Now().UTC().AddDate(0, 0, -days).Format(shortdate) }
-	for to, days := range map[string]int{"refused": 0, "old": 12, "good": 10} {
+	for to, days := range map[string]int{"refused": 0, "old": 4, "good": 3} {
 		msg := "Yamn-Pooled-Date: " + date(days) + "\nTo: " + to + "@example.invalid\n\nbody\n"
 		if err := os.WriteFile(filepath.Join(cfg.Files.Pooldir, "m"+to), []byte(msg), 0600); err != nil {
 			t.Fatal(err)
