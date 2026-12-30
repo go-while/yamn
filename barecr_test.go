@@ -21,12 +21,13 @@ func setupBareCR(t *testing.T) *fakeSMTP {
 }
 
 // TestMailPoolFileBareCRBody checks that a lone CR in the body goes out as a
-// line end.  "\r.\r" used to reach the SMTP server unescaped.
+// line end, and a NUL not at all.  "\r.\r" used to reach the SMTP server
+// unescaped.
 func TestMailPoolFileBareCRBody(t *testing.T) {
 	server := setupBareCR(t)
 	file := filepath.Join(cfg.Files.Pooldir, "mbarecr")
 	msg := "Yamn-Pooled-Date: " + time.Now().Format(shortdate) +
-		"\nTo: a@example.invalid\nSubject: x\n\nline1\r.\rline2\r\nline3\r"
+		"\nTo: a@example.invalid\nSubject: x\n\nline1\r.\rline2\r\n\x00.\r\nli\x00ne3\r"
 	if err := os.WriteFile(file, []byte(msg), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func TestMailPoolFileBareCRBody(t *testing.T) {
 	if bytes.Contains(data, []byte("\r")) {
 		t.Errorf("A lone CR reached the server: %q", data)
 	}
-	if !bytes.HasSuffix(data, []byte("\n\nline1\n.\nline2\nline3\n")) {
+	if !bytes.HasSuffix(data, []byte("\n\nline1\n.\nline2\n.\nline3\n")) {
 		t.Errorf("Body: got %q", data)
 	}
 }

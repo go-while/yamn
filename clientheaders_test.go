@@ -257,6 +257,29 @@ func TestReadMessageGivenRecipient(t *testing.T) {
 	}
 }
 
+// TestReadMessageSpacedNames checks that the client reads headers with a space
+// before the colon like any other mail program.
+func TestReadMessageSpacedNames(t *testing.T) {
+	setupTestConfig(t)
+	oldOutput := clientOutput
+	clientOutput = new(bytes.Buffer)
+	t.Cleanup(func() { clientOutput = oldOutput })
+	const message = "To : alice@example.invalid\nto: bob@example.invalid\nBCC\t: carol@example.invalid\n" +
+		"X-Mailer : Leaky\nNewsgroups: alt.test\n\nbody\n"
+	msg, err := mail.ReadMessage(bytes.NewReader(readMessage(strings.NewReader(message), "stdin")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := headToAddy(msg.Header, "To")
+	slices.Sort(to)
+	if want := []string{"alice@example.invalid", "bob@example.invalid"}; !slices.Equal(to, want) {
+		t.Errorf("To has %q, want %q", to, want)
+	}
+	if bcc := msg.Header.Get("Bcc"); bcc != "carol@example.invalid" || len(msg.Header) != 3 {
+		t.Errorf("headers sent: %q, want To, Bcc and Newsgroups", msg.Header)
+	}
+}
+
 // TestMixprepStdinStripsHeaders runs the client with the message on stdin.
 func TestMixprepStdinStripsHeaders(t *testing.T) {
 	_, exit := setupRoundTrip(t)

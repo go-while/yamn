@@ -62,6 +62,9 @@ func assemble(msg mail.Message) []byte {
 	}
 	buf.WriteString("\n")
 	body, _ := io.ReadAll(msg.Body)
+	// Mail has no NUL in it.  A server that ignores them would take a dot
+	// after one for the end of DATA.
+	body = slices.DeleteFunc(body, func(c byte) bool { return c == 0 })
 	buf.Write(fixBareCR(body))
 	return buf.Bytes()
 }
@@ -95,6 +98,19 @@ func badHeader(h mail.Header) string {
 		}
 	}
 	return ""
+}
+
+// trimHeaderNames removes the spaces between a header's name and its colon.
+// Mail servers and programs accept them (RFC 5322, 4.5), but net/mail takes them
+// for a part of the name: "To : bob@example.com" would name nobody, and a
+// message that has a Newsgroups header, too, would be posted.
+func trimHeaderNames(h mail.Header) {
+	for k, v := range h {
+		if name := textproto.CanonicalMIMEHeaderKey(strings.TrimRight(k, " \t")); name != k {
+			delete(h, k)
+			h[name] = append(h[name], v...)
+		}
+	}
 }
 
 // headToAddy parses a header containing email addresses.  Every occurrence
@@ -249,20 +265,25 @@ var exitHeaders = map[string]bool{
 }
 
 // extraAllowedHeaders returns the headers allowed by mail.allow_headers, as
-// canonical header keys.
+// canonical header keys.  Bcc never is: it would show every recipient the
+// hidden ones.
 func extraAllowedHeaders() map[string]bool {
 	extra := make(map[string]bool)
 	for _, k := range cfg.Mail.AllowHeaders {
 		extra[textproto.CanonicalMIMEHeaderKey(k)] = true
 	}
+	delete(extra, "Bcc")
 	return extra
 }
 
 // headerAllowed reports whether header key k may reach the recipient: it's
 // on the built-in list, in extra (from extraAllowedHeaders) or a Content-*
-// header.
+// header.  A line whose name has a space or an umlaut in it is no header to
+// many servers: they would take it and what follows, the exit's own headers
+// too, for the body.
 func headerAllowed(k string, extra map[string]bool) bool {
-	return exitHeaders[k] || extra[k] || strings.HasPrefix(k, "Content-")
+	return exitHeaders[k] || extra[k] || strings.HasPrefix(k, "Content-") &&
+		!strings.ContainsFunc(k, func(c rune) bool { return c <= ' ' || c > '~' })
 }
 
 // passedHeaders returns, sorted, the headers an exit passes on from a
@@ -656,6 +677,7 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 		delFlag = true
 		return
 	}
+	trimHeaderNames(msg.Header)
 	if h := badHeader(msg.Header); h != "" {
 		err = safeErrorf("%s: refusing to mail a header with a CR or NUL in it", filename)
 		log.Tracef("%s: the %q header has a CR or NUL", filename, h)

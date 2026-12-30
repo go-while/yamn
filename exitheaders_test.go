@@ -13,7 +13,7 @@ import (
 
 func TestFilterHeaders(t *testing.T) {
 	setupTestConfig(t)
-	cfg.Mail.AllowHeaders = []string{"x-custom"}
+	cfg.Mail.AllowHeaders = []string{"x-custom", "bcc"}
 	h := mail.Header{
 		"To":           {"a@example.invalid"},
 		"Subject":      {"hi"},
@@ -26,6 +26,9 @@ func TestFilterHeaders(t *testing.T) {
 		"Sender":       {"someone@example.invalid"},
 		"Resent-From":  {"someone@example.invalid"},
 		"Received":     {"from host"},
+	}
+	for _, name := range []string{"Content-Type x", "Content-\u00dc", "Content-\x7f"} {
+		h[name] = []string{"not a header's name"}
 	}
 	filterHeaders(h)
 	var got []string

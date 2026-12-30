@@ -54,6 +54,7 @@ func readMessage(r io.Reader, name string) []byte {
 		fmt.Fprintf(os.Stderr, "%s: Malformed mail message\n", name)
 		os.Exit(1)
 	}
+	trimHeaderNames(msg.Header)
 	if strings.ContainsAny(flag.To+flag.Subject, "\r\n\x00") {
 		// It would start another header in the message, a Bcc for example.
 		fmt.Fprintln(os.Stderr, "The recipient and the subject can't have a line break in them")
