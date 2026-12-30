@@ -25,6 +25,7 @@ func TestQuietPoolExpiry(t *testing.T) {
 		return name
 	}
 	expired, recent, chunk := aged("m", 29), aged("m", 27), aged("p", 1)
+	unsaved.set(expired, false, []string{"someone@example.invalid"})
 	if err := loopServer(); err != nil {
 		t.Fatalf("loopServer: %s", err)
 	}
@@ -32,5 +33,8 @@ func TestQuietPoolExpiry(t *testing.T) {
 		if _, err := os.Stat(cfg.Files.Pooldir + "/" + name); (err == nil) != want {
 			t.Errorf("%s (%s) still there: %v, want %v", name, map[string]string{expired: "29 days", recent: "27 days", chunk: "chunk"}[name], err == nil, want)
 		}
+	}
+	if len(unsaved.files) > 0 {
+		t.Errorf("notes left on messages that are gone: %v", unsaved.files)
 	}
 }

@@ -177,7 +177,7 @@ func retryFiles() (files []retryFile) {
 			continue
 		}
 		if size += fi.Size(); i >= maxRetryFiles || size > maxRetryBytes {
-			poolDelete(name)
+			poolFinish(name)
 			deleted++
 			continue
 		}
@@ -278,7 +278,10 @@ const maxPooledReplies = 32
 // deletes it.  A reply gets one attempt: the request's From can be forged,
 // so it isn't worth retrying.
 func sendReplyFile(filename string) {
-	defer poolDelete(filename)
+	defer poolFinish(filename)
+	if unsaved.finished(filename) {
+		return
+	}
 	content, err := os.ReadFile(path.Join(cfg.Files.Pooldir, filename))
 	if err != nil {
 		log.Warnf("Failed to read reply %s: %s", filename, err)
@@ -345,6 +348,10 @@ const clientMaxAge = 11
 // put off: a stop is no failure, but a message that has left in part doesn't
 // belong in the mix any more.
 func emailPoolFile(filename string) (failed bool) {
+	if unsaved.finished(filename) {
+		poolFinish(filename)
+		return false
+	}
 	delFlag, err := mailPoolFile(path.Join(cfg.Files.Pooldir, filename))
 	if err != nil {
 		state := "kept for a retry"
@@ -356,7 +363,7 @@ func emailPoolFile(filename string) (failed bool) {
 		if delFlag {
 			// If delFlag is true, we delete the file, even though
 			// mailing failed.
-			poolDelete(filename)
+			poolFinish(filename)
 			stats.outDropped.Add(1)
 		}
 		var pe *pendingError
@@ -364,7 +371,7 @@ func emailPoolFile(filename string) (failed bool) {
 		return !delFlag && (partly || !stopping())
 	}
 	stats.outMail.Add(1)
-	poolDelete(filename)
+	poolFinish(filename)
 	return false
 }
 
@@ -424,16 +431,55 @@ func binomialMix() (batch []string) {
 	return
 }
 
-// Delete a given file from the pool
-func poolDelete(filename string) {
-	// Delete a pool file
+// poolDelete deletes a given file from the pool and reports whether it's gone.
+func poolDelete(filename string) bool {
 	err := os.Remove(path.Join(cfg.Files.Pooldir, filename))
 	if err != nil {
 		log.Errorf("Failed to remove %s from %s\n", filename, cfg.Files.Pooldir)
 	} else {
 		log.Tracef("Deleted %s from Pool", filename)
 	}
+	return err == nil || errors.Is(err, os.ErrNotExist)
 }
+
+// poolFinish deletes a message that is done with.
+func poolFinish(filename string) {
+	unsaved.set(filename, !poolDelete(filename), nil)
+}
+
+// unsavedNotes has what couldn't be noted in the pool itself, by the random
+// part of a file's name: on a full disk, or on one that went read-only after an
+// error, every try would send a message again to those who have it.
+type unsavedNotes struct {
+	sync.Mutex
+	files map[string]unsavedNote
+}
+
+type unsavedNote struct {
+	finished bool     // sent or dropped, but not deleted
+	done     []string // recipients that are done with
+}
+
+var unsaved = unsavedNotes{files: make(map[string]unsavedNote)}
+
+// set replaces the note on a file; an empty one is forgotten.
+func (u *unsavedNotes) set(filename string, finished bool, done []string) {
+	u.Lock()
+	defer u.Unlock()
+	_, random := splitPoolName(filename)
+	if delete(u.files, random); finished || len(done) > 0 {
+		u.files[random] = unsavedNote{finished, done}
+	}
+}
+
+func (u *unsavedNotes) get(filename string) unsavedNote {
+	u.Lock()
+	defer u.Unlock()
+	_, random := splitPoolName(filename)
+	return u.files[random]
+}
+
+func (u *unsavedNotes) finished(filename string) bool { return u.get(filename).finished }
 
 // maxMaildirRead caps how many bytes processMail reads from one Maildir file.
 const maxMaildirRead = 1 << 20
@@ -687,6 +733,7 @@ func expireFiles(dir, prefix string, days int) (deleted int) {
 			log.Warnf("Failed to delete the expired %s: %s", e.Name(), err)
 			continue
 		}
+		unsaved.set(e.Name(), false, nil)
 		deleted++
 	}
 	return

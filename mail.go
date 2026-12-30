@@ -716,6 +716,7 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	}
 	// Skip the recipients an earlier run already finished.
 	date, alreadyDone, _ := parseInternalHeader(content)
+	alreadyDone = append(alreadyDone, unsaved.get(filepath.Base(filename)).done...)
 	todo := withoutAddresses(sendTo, alreadyDone)
 	if len(todo) == 0 {
 		log.Infof("%s: every recipient was done with by an earlier run", filename)
@@ -741,11 +742,11 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 		if date == "" {
 			date = time.Now().UTC().Format(shortdate)
 		}
-		werr := writePoolFileAs(filename,
-			internalHeaderLine(date, append(alreadyDone, done...)),
-			stripInternalHeader(content))
+		done = append(alreadyDone, done...)
+		werr := writePoolFileAs(filename, internalHeaderLine(date, done), stripInternalHeader(content))
 		if werr != nil {
-			log.Errorf("%s: noting the done recipients failed, a retry sends to them again: %s", filename, werr)
+			log.Errorf("%s: noting the done recipients failed, after a restart they get it again: %s", filename, werr)
+			unsaved.set(filepath.Base(filename), false, done)
 		}
 	}
 	return
