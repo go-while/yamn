@@ -117,6 +117,25 @@ func TestClientNoRecipient(t *testing.T) {
 	}
 }
 
+// TestClientLongHeaders checks that a message with headers that every exit
+// refuses isn't sent.
+func TestClientLongHeaders(t *testing.T) {
+	if dir := os.Getenv("YAMN_EXIT_CHILD"); dir != "" {
+		_, exit := setupRoundTrip(t)
+		cfg.Urls.Fetch = false
+		cfg.Files.Pooldir = dir
+		flag.Chain = exit.address
+		flag.Copies = 1
+		clientExitMessage(t, "To: a@example.invalid\nSubject: "+strings.Repeat("a word ", 10000)+"\n\nbody\n")
+		mixprep()
+		os.Exit(0)
+	}
+	out, pooled, err := clientExitChild(t, "TestClientLongHeaders")
+	if err == nil || pooled != 0 || !strings.Contains(out, "headers") {
+		t.Errorf("want exit status 1 and nothing pooled, got %v, %d pooled\n%s", err, pooled, out)
+	}
+}
+
 func TestHasRecipient(t *testing.T) {
 	for _, tt := range []struct {
 		head string

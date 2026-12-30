@@ -251,6 +251,9 @@ func (chunk *Chunk) Delete(messageid []byte) {
 // DeleteItems removes all the filename defined in items
 func (chunk *Chunk) DeleteItems(items []string) (deleted, failed int) {
 	for _, file := range items {
+		if file == "" {
+			continue // a chunk that never came
+		}
 		fqfn := path.Join(cfg.Files.Pooldir, file)
 		err := os.Remove(fqfn)
 		if err != nil {

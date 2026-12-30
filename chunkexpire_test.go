@@ -54,3 +54,15 @@ func TestChunkExpire(t *testing.T) {
 		t.Errorf("Record \"keep\" should be retained, got %q", items)
 	}
 }
+
+// TestDeleteItemsEmpty checks that the slots of chunks that never came aren't
+// taken for the pool directory.
+func TestDeleteItemsEmpty(t *testing.T) {
+	pool := setupChunkDb(t)
+	if deleted, failed := ChunkDb.DeleteItems([]string{"", ""}); deleted != 0 || failed != 0 {
+		t.Errorf("deleted %d, failed %d, want none", deleted, failed)
+	}
+	if _, err := os.Stat(pool); err != nil {
+		t.Error(err)
+	}
+}

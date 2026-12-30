@@ -302,6 +302,10 @@ func mixprep() {
 		log.Error(err)
 		os.Exit(1)
 	}
+	if headerLen(plain) > maxHeaderBytes {
+		fmt.Fprintf(os.Stderr, "The headers of the message have more than %d bytes: no exit would deliver it\n", maxHeaderBytes)
+		os.Exit(1)
+	}
 	warnExit(plain, inChain[len(inChain)-1])
 	copies := numCopies()
 	var cnum int // Chunk number
