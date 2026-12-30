@@ -609,8 +609,10 @@ func parseFrom(h mail.Header) []string {
 		return []string{from[0].String()}
 	}
 	// A name with an "@" would show as an address in most mail programs
-	// ("security@bank.example" <remailer@exit>), so it isn't used.
-	if len(from[0].Name) == 0 || strings.Contains(from[0].Name, "@") {
+	// ("security@bank.example" <remailer@exit>), so it isn't used, nor is one
+	// with a character that looks like it.  An encoded word in quotes isn't
+	// decoded here, but by some of those programs.
+	if name := from[0].Name; name == "" || strings.ContainsAny(name, "@\uff20\ufe6b") || strings.Contains(name, "=?") {
 		return defaultFrom
 	}
 	return []string{(&mail.Address{

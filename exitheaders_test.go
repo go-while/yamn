@@ -52,11 +52,15 @@ func TestParseFromName(t *testing.T) {
 	cfg.Mail.OutboundName = "Anonymous Remailer"
 	cfg.Mail.OutboundAddy = "remailer@exit.invalid"
 	for from, wantName := range map[string]string{
-		`Bob <someone@example.invalid>`:                            "Bob",
-		`"Bob, the builder" <someone@example.invalid>`:             "Bob, the builder",
-		`"Bank <security@bank.example>" <someone@example.invalid>`: "Anonymous Remailer",
-		`"security@bank.example" <someone@example.invalid>`:        "Anonymous Remailer",
-		`someone@example.invalid`:                                  "Anonymous Remailer",
+		`Bob <someone@example.invalid>`:                                            "Bob",
+		`"Bob, the builder" <someone@example.invalid>`:                             "Bob, the builder",
+		`"Bank <security@bank.example>" <someone@example.invalid>`:                 "Anonymous Remailer",
+		`"security@bank.example" <someone@example.invalid>`:                        "Anonymous Remailer",
+		`"=?utf-8?Q?security=40bank.example?=" <x@example.invalid>`:                "Anonymous Remailer",
+		`=?utf-8?B?PT91dGYtOD9RP2E9NDBiYW5rLmV4YW1wbGU/PQ==?= <x@example.invalid>`: "Anonymous Remailer",
+		"security\uff20bank.example <x@example.invalid>":                           "Anonymous Remailer",
+		`=?utf-8?Q?J=C3=BCrgen?= <x@example.invalid>`:                              "J\u00fcrgen",
+		`someone@example.invalid`:                                                  "Anonymous Remailer",
 	} {
 		got := parseFrom(mail.Header{"From": {from}})[0]
 		addr, err := mail.ParseAddress(got)
