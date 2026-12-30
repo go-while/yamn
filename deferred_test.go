@@ -276,7 +276,7 @@ func TestRetryLimit(t *testing.T) {
 		}
 	}
 	send("d1-finished")
-	unsaved.set("d1-finished", true, nil)
+	unsaved.set("d1-finished", unsavedNote{finished: true})
 	dueRetries()
 	if left := poolFilesNames(t, cfg.Files.Pooldir, "d"); len(left) != 5 || slices.Contains(left, "d1-finished") {
 		t.Errorf("%q left, want the five from before", left)

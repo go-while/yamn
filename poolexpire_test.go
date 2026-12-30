@@ -25,7 +25,7 @@ func TestQuietPoolExpiry(t *testing.T) {
 		return name
 	}
 	expired, recent, chunk := aged("m", 29), aged("m", 27), aged("p", 1)
-	unsaved.set(expired, false, []string{"someone@example.invalid"})
+	unsaved.set(expired, unsavedNote{done: []string{"someone@example.invalid"}})
 	if err := loopServer(); err != nil {
 		t.Fatalf("loopServer: %s", err)
 	}

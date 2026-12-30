@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 )
 
 // TestDeliverOnceWithoutDisk checks that nobody gets a message again and again
@@ -54,5 +56,65 @@ func TestDeliverOnceWithoutDisk(t *testing.T) {
 	}
 	if len(unsaved.files) > 0 {
 		t.Errorf("notes left on messages that are gone: %v", unsaved.files)
+	}
+}
+
+// TestMixWithoutDisk checks that the messages a pool can't get rid of are no
+// cover for the others: the last ones stay until there are new ones.
+func TestMixWithoutDisk(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs file modes")
+	}
+	server := setupMXDelivery(t, nil)
+	cfg.Pool.Size, cfg.Pool.MinSend, cfg.Pool.Rate = 5, 5, 100
+	const later = "later@example.invalid"
+	server.rcptReply = map[string]string{later: "451 4.7.1 try later"}
+	const messages = 12
+	writePoolMessage(t, "To: "+later+"\n")
+	for n := range messages {
+		writePoolMessage(t, fmt.Sprintf("To: r%d@example.invalid\n", n))
+	}
+	sent := func() int {
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		return len(server.sessions)
+	}
+	pool := cfg.Files.Pooldir
+	if err := os.Chmod(pool, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(pool, 0700) })
+	for range 100 {
+		sendMix()
+	}
+	if left := messages - sent(); left < cfg.Pool.Size-1 || left > cfg.Pool.Size+cfg.Pool.MinSend {
+		t.Errorf("%d messages are left in the mix, want about the %d of pool.size", left, cfg.Pool.Size)
+	}
+	if err := os.Chmod(pool, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sendMix()
+	if left, files := messages-sent(), len(poolFilesNames(t, pool, "")); files > left+1 {
+		t.Errorf("%d files in the pool, want %d and %s's", files, left, later)
+	}
+}
+
+// TestPutOffWithoutDisk checks that a message whose file couldn't be renamed
+// after a failed try is a retry as soon as it can be, from then on.
+func TestPutOffWithoutDisk(t *testing.T) {
+	setupMXDelivery(t, nil)
+	name := filepath.Base(writePoolMessage(t, "To: later@example.invalid\n"))
+	unsaved.set(name, unsavedNote{tried: true, done: []string{"one@example.invalid"}})
+	t.Cleanup(func() { unsaved.set(name, unsavedNote{}) })
+	cfg.Pool.Size, cfg.Pool.MinSend, cfg.Pool.Rate = 0, 1, 100
+	if batch := binomialMix(); len(batch) > 0 {
+		t.Errorf("the mix has %q", batch)
+	}
+	retries := retryFiles()
+	if len(retries) != 1 || time.Until(retries[0].due) < retryWait-time.Minute {
+		t.Fatalf("retries: %v, want one that is due in %s", retries, retryWait)
+	}
+	if note := unsaved.get(retries[0].name); note.tried || len(note.done) != 1 {
+		t.Errorf("note after renaming the file: %+v, want only the recipient that is done with", note)
 	}
 }

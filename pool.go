@@ -141,13 +141,17 @@ func putOff(filename string, took time.Duration) {
 	old := path.Join(cfg.Files.Pooldir, filename)
 	name := path.Join(cfg.Files.Pooldir, fmt.Sprintf("d%d%s-%s", min(failures+1, maxFailures), mark, random))
 	now := time.Now()
-	err := os.Rename(old, name)
+	// The time first: with its new name, the file is a retry.
+	err := os.Chtimes(old, now, now)
 	if err == nil {
-		err = os.Chtimes(name, now, now)
+		err = os.Rename(old, name)
 	}
 	if err != nil {
 		log.Warnf("%s: putting off its delivery failed: %s", filename, err)
 	}
+	note := unsaved.get(filename)
+	note.tried = err != nil
+	unsaved.set(filename, note)
 }
 
 // splitPoolName splits the name of an outbound pool file into the number of
@@ -468,6 +472,7 @@ func binomialMix() (batch []string) {
 		log.Warnf("Unable to access pool: %s", err)
 		return
 	}
+	poolFiles = slices.DeleteFunc(poolFiles, notNew)
 	poolSize := len(poolFiles)
 	batchSize := getBatchSize(poolSize)
 	if batchSize == 0 {
@@ -496,6 +501,21 @@ func binomialMix() (batch []string) {
 	return
 }
 
+// notNew reports whether a message has been sent or tried before, although its
+// file is still named like a new one: it couldn't be deleted or renamed, which
+// is tried again here.  Such a message is no cover for the others.
+func notNew(filename string) bool {
+	switch note := unsaved.get(filename); {
+	case note.finished:
+		poolFinish(filename)
+	case note.tried:
+		putOff(filename, 0)
+	default:
+		return false
+	}
+	return true
+}
+
 // poolDelete deletes a given file from the pool and reports whether it's gone.
 func poolDelete(filename string) bool {
 	err := os.Remove(path.Join(cfg.Files.Pooldir, filename))
@@ -509,7 +529,7 @@ func poolDelete(filename string) bool {
 
 // poolFinish deletes a message that is done with.
 func poolFinish(filename string) {
-	unsaved.set(filename, !poolDelete(filename), nil)
+	unsaved.set(filename, unsavedNote{finished: !poolDelete(filename)})
 }
 
 // unsavedNotes has what couldn't be noted in the pool itself, by the random
@@ -522,18 +542,19 @@ type unsavedNotes struct {
 
 type unsavedNote struct {
 	finished bool     // sent or dropped, but not deleted
+	tried    bool     // to be put off, but not renamed
 	done     []string // recipients that are done with
 }
 
 var unsaved = unsavedNotes{files: make(map[string]unsavedNote)}
 
 // set replaces the note on a file; an empty one is forgotten.
-func (u *unsavedNotes) set(filename string, finished bool, done []string) {
+func (u *unsavedNotes) set(filename string, note unsavedNote) {
 	u.Lock()
 	defer u.Unlock()
 	_, random := splitPoolName(filename)
-	if delete(u.files, random); finished || len(done) > 0 {
-		u.files[random] = unsavedNote{finished, done}
+	if delete(u.files, random); note.finished || note.tried || len(note.done) > 0 {
+		u.files[random] = note
 	}
 }
 
@@ -808,7 +829,7 @@ func expireFiles(dir, prefix string, days int) (deleted int) {
 			log.Warnf("Failed to delete the expired %s: %s", e.Name(), err)
 			continue
 		}
-		unsaved.set(e.Name(), false, nil)
+		unsaved.set(e.Name(), unsavedNote{})
 		deleted++
 	}
 	return

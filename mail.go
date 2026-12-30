@@ -758,7 +758,7 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 		werr := writePoolFileAs(filename, internalHeaderLine(date, done), stripInternalHeader(content))
 		if werr != nil {
 			log.Errorf("%s: noting the done recipients failed, after a restart they get it again: %s", filename, werr)
-			unsaved.set(filepath.Base(filename), false, done)
+			unsaved.set(filepath.Base(filename), unsavedNote{done: done})
 		}
 	}
 	return
