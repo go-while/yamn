@@ -749,7 +749,7 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 			stats.outYamn.Add(1)
 			// Decide if we want to inject a dummy
 			if !flag.NoDummy && crandom.Dice() < 55 {
-				dummy()
+				dummy("*")
 				stats.outDummy.Add(1)
 			}
 		} // End of local or remote delivery

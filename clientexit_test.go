@@ -89,7 +89,7 @@ func TestClientDummyFailureExitStatus(t *testing.T) {
 		flag.Copies = 1
 		clientExitMessage(t, "To: alice@example.invalid\n\nHello\n")
 		mixprep()
-		dummy() // What mixprep does with probability 80/256
+		dummy("*") // What mixprep does with probability 80/256
 		os.Exit(0)
 	}
 	out, pooled, err := clientExitChild(t, "TestClientDummyFailureExitStatus")

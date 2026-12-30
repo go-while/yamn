@@ -292,12 +292,7 @@ func mixprep() {
 		log.Errorf("Pubring import failed: %s: %s", cfg.Files.Pubring, err)
 		os.Exit(1)
 	}
-	// Read the chain from flag or config
-	chainText := cfg.Stats.Chain
-	if flag.Chain != "" {
-		chainText = flag.Chain
-	}
-	inChain, err := parseChain(chainText)
+	inChain, err := clientChain()
 	if err != nil {
 		log.Error(err)
 		os.Exit(1)
@@ -419,7 +414,7 @@ func mixprep() {
 // maybeDummy adds a dummy to some of a client's messages.
 func maybeDummy() {
 	if !flag.NoDummy && Pubring.HaveStats() && crandom.Dice() < 80 {
-		dummy()
+		dummy("*")
 	}
 }
 
@@ -427,6 +422,14 @@ func maybeDummy() {
 type encodedMail struct {
 	sendTo string
 	msg    []byte
+}
+
+// clientChain returns the chain of a message: --chain, or else stats.chain.
+func clientChain() ([]string, error) {
+	if flag.Chain != "" {
+		return parseChain(flag.Chain)
+	}
+	return parseChain(cfg.Stats.Chain)
 }
 
 // parseChain splits a chain given as "rem1,rem2,..." into its hops.  Spaces
@@ -588,9 +591,10 @@ func encodeMsg(
 	return m.getPayload(), nil
 }
 
-// injectDummy sends dummies like a short message: as many packets, after the
-// same downloads.  Otherwise whoever sees the client's connections could tell
-// the days with a message from those with dummies only.
+// injectDummy sends dummies like a short message: as many packets, to the same
+// first hop if the chain names one, after the same downloads.  Otherwise
+// whoever sees the client's connections could tell the days with a message from
+// those with dummies only.
 func injectDummy() {
 	if err := os.MkdirAll(cfg.Files.Pooldir, 0700); err != nil {
 		log.Warnf("Creating the pool: %s", err)
@@ -598,11 +602,19 @@ func injectDummy() {
 	refreshKeyring(false)
 	// Populate public keyring
 	Pubring = newPubring()
+	if cfg.Stats.UseExpired {
+		Pubring.UseExpired()
+	}
 	if err := importPubring(); err != nil {
 		log.Warnf("Importing %s: %s", cfg.Files.Pubring, err)
 	}
+	chain, err := clientChain()
+	if err != nil {
+		log.Warnf("Dummy creation failed: %s", err)
+		return
+	}
 	for range numCopies() {
-		dummy()
+		dummy(chain[0])
 	}
 	maybeDummy()
 }
@@ -634,13 +646,13 @@ func timedURLFetch(url, filename string, validate func([]byte) error, keys []min
 	}
 }
 
-// dummy is a simplified client function that sends dummy messages
-func dummy() {
+// dummy is a simplified client function that sends dummy messages.  Its chain
+// has two hops, first ("*" for any) and a random one: beside a real message it
+// shouldn't take the same path.
+func dummy(first string) {
 	var err error
 	plainMsg := []byte("I hope Len approves")
-	// A random two-hop chain.  Not --chain: the dummy shouldn't take the
-	// path of the real message.
-	inChain := []string{"*", "*"}
+	inChain := []string{first, "*"}
 	final := newSlotFinal()
 	// Override the default delivery method (255 = Dummy)
 	final.setDeliveryMethod(255)
@@ -651,15 +663,11 @@ func dummy() {
 	} else {
 		chain, err = makeChain(inChain)
 	}
-	if len(chain) == 0 {
-		log.Warn("There are no known remailers. Unable to send dummy.")
-		return
-	}
-	sendTo := chain[0]
 	if err != nil {
 		log.Warnf("Dummy creation failed: %s", err)
 		return
 	}
+	sendTo := chain[0]
 	log.Tracef("Sending dummy through: %s.", strings.Join(chain, ","))
 	yamnMsg, err := encodeMsg(plainMsg, chain, *final)
 	if err != nil {

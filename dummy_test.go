@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -19,7 +21,7 @@ func TestDummyIgnoresChain(t *testing.T) {
 	// With --chain followed, every dummy would go to exita.  With a random
 	// first hop, all 40 going there is very unlikely (at most 1/2 per dummy).
 	for range 40 {
-		dummy()
+		dummy("*")
 	}
 	others := 0
 	for _, f := range poolFiles(t, cfg.Files.Pooldir, "m") {
@@ -53,7 +55,7 @@ func TestRemailerDummies(t *testing.T) {
 	cfg.Remailer.Address = middle.address
 	flag.Remailer = true
 	for range 50 {
-		dummy()
+		dummy("*")
 	}
 	files := poolFiles(t, cfg.Files.Pooldir, "m")
 	if len(files) != 50 {
@@ -84,5 +86,65 @@ func TestInjectDummyCount(t *testing.T) {
 		if counts[2]+counts[3] != 40 || (counts[3] > 0) == noDummy {
 			t.Errorf("nodummy %v: numbers of packets %v", noDummy, counts)
 		}
+	}
+}
+
+// TestInjectDummyFirstHop checks that --dummy goes to the first hop that
+// messages go to, if the chain names it: anyone who sees the client's
+// connections would know the dummies otherwise.
+func TestInjectDummyFirstHop(t *testing.T) {
+	_, exits := setupRandomExits(t)
+	cfg.Urls.Fetch = false
+	cfg.Stats.Numcopies = 2
+	flag.NoDummy = true
+	for _, tt := range []struct {
+		config, chain string
+		want          string
+	}{
+		{exits[0].name + ",*,*", "", exits[0].address},
+		{"*,*", exits[1].name + ",*", exits[1].address},
+	} {
+		cfg.Stats.Chain, flag.Chain = tt.config, tt.chain
+		cfg.Files.Pooldir = t.TempDir()
+		for range 10 {
+			injectDummy()
+		}
+		files := poolFiles(t, cfg.Files.Pooldir, "m")
+		if len(files) != 20 {
+			t.Errorf("%d dummies, want 20", len(files))
+		}
+		for _, f := range files {
+			if !bytes.Contains(f, []byte("\nTo: "+tt.want+"\n")) {
+				t.Fatalf("stats.chain %q, --chain %q: a dummy doesn't go to %s", tt.config, tt.chain, tt.want)
+			}
+		}
+	}
+	// Its key can have expired, if the configuration allows that for messages.
+	expireKey(t, cfg.Files.Pubring, exits[0].address)
+	cfg.Stats.UseExpired = true
+	cfg.Stats.Chain, flag.Chain = exits[0].name+",*", ""
+	cfg.Files.Pooldir = t.TempDir()
+	injectDummy()
+	if n := len(poolFiles(t, cfg.Files.Pooldir, "m")); n != 2 {
+		t.Errorf("%d dummies with stats.use_expired, want 2", n)
+	}
+}
+
+// expireKey sets the dates of the key for address in a keyring file to years ago.
+func expireKey(t *testing.T, file, address string) {
+	t.Helper()
+	keyring, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(keyring), "\n")
+	for i, line := range lines {
+		if f := strings.Fields(line); len(f) == 7 && f[1] == address {
+			f[5], f[6] = "2020-01-01", "2020-01-14"
+			lines[i] = strings.Join(f, " ")
+		}
+	}
+	if err := os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
