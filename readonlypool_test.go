@@ -117,4 +117,16 @@ func TestPutOffWithoutDisk(t *testing.T) {
 	if note := unsaved.get(retries[0].name); note.tried || len(note.done) != 1 {
 		t.Errorf("note after renaming the file: %+v, want only the recipient that is done with", note)
 	}
+	// The same after a later try, whose time couldn't be written.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(cfg.Files.Pooldir, retries[0].name), old, old); err != nil {
+		t.Fatal(err)
+	}
+	unsaved.set(name, unsavedNote{tried: true})
+	if due := dueRetries(); len(due) > 0 {
+		t.Errorf("%q is due again at once", due)
+	}
+	if left := poolFilesNames(t, cfg.Files.Pooldir, "d2-"); len(left) != 1 {
+		t.Errorf("retries for the second time: %q", left)
+	}
 }

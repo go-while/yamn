@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"net"
 	"net/mail"
@@ -325,7 +326,8 @@ func maintain(task string, run func()) {
 }
 
 // ensureKey runs a key purge and generates a new key if none is active or
-// key.txt doesn't advertise a usable one.  It reports whether it did.
+// key.txt doesn't advertise a usable one.  It reports whether it did, or can't
+// read key.txt at the moment.
 func ensureKey(secret *keymgr.Secring) bool {
 	if purgeSecring(secret) == 0 {
 		// If there are zero active keys, generate a new one.
@@ -336,6 +338,10 @@ func ensureKey(secret *keymgr.Secring) bool {
 	// crash while generating it, a restore of mismatched files, or a key
 	// generated while the clock was wrong (not valid yet, or expired).
 	if _, err := secret.CheckAdvertised(); err != nil {
+		if pathErr := new(fs.PathError); errors.As(err, &pathErr) && !errors.Is(err, fs.ErrNotExist) {
+			log.Warnf("The advertised key can't be checked: %s", err)
+			return true
+		}
 		log.Warnf("%s. Generating a new key.", err)
 		generateKeypair(secret)
 		return true

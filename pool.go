@@ -223,6 +223,11 @@ func retryFiles() (files []retryFile) {
 			poolFinish(name)
 			continue
 		}
+		if unsaved.get(name).tried {
+			// Its time is that of an earlier try, so it would be due each time.
+			putOff(name, 0)
+			continue
+		}
 		fi, err := os.Stat(path.Join(cfg.Files.Pooldir, name))
 		if err != nil {
 			continue

@@ -200,6 +200,17 @@ func TestHourlyKeyCheck(t *testing.T) {
 	if s.Count() != 1 {
 		t.Fatal("a new key though the first one is good")
 	}
+	// A disk error for the moment: a directory can't be read like a file.
+	pubkey := cfg.Files.Pubkey
+	cfg.Files.Pubkey = t.TempDir()
+	unreadable := newTestSecring()
+	unreadable.Insert(pub, sec)
+	hourlyKeyCheck(unreadable)
+	startupKeys(unreadable)
+	if n := unreadable.Count(); n != 1 {
+		t.Errorf("%d keys: a new one because key.txt couldn't be read", n)
+	}
+	cfg.Files.Pubkey = pubkey
 	// As if key.txt had another key, or an old one.
 	if err := os.WriteFile(cfg.Files.Pubkey, []byte("nothing\n"), 0600); err != nil {
 		t.Fatal(err)

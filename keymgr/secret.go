@@ -444,9 +444,11 @@ func (s *Secring) Purge() (active, expiring, expired, purged int) {
 		panic(err)
 	}
 
-	if _, err := os.Stat(s.secringFile); err != nil {
+	if _, err := os.Stat(s.secringFile); errors.Is(err, os.ErrNotExist) {
 		// The implication is that no secring file exists yet
 		return
+	} else if err != nil {
+		panic(err)
 	}
 
 	// Set the duration prior to expired that we consider "expiring".

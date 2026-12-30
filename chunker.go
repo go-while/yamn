@@ -286,7 +286,7 @@ func firstArrival(items []string) (first time.Time, n int) {
 
 // EvictOldest deletes the oldest partial messages apart from keep until at
 // least need chunk files are freed.  The stamp is a day: among equal ones
-// the oldest chunk file decides.  How many chunks a message has or misses
+// the oldest chunk file decides.  Those that miss no chunk come last.  How many chunks a message has or misses
 // doesn't count, as a sender chooses both.  It deletes nothing and returns
 // false if all other partial messages together have fewer than need chunk
 // files.  An error means that it can't tell, or that too few could be read or deleted.
@@ -297,6 +297,7 @@ func (chunk *Chunk) EvictOldest(keep []byte, need int) (ok bool, err error) {
 		key     []byte
 		stamp   string
 		arrived time.Time
+		whole   bool
 	}
 	var candidates []partial
 	total := 0
@@ -315,6 +316,7 @@ func (chunk *Chunk) EvictOldest(keep []byte, need int) (ok bool, err error) {
 			key:     append([]byte(nil), iter.Key()...),
 			stamp:   strings.Clone(stamp),
 			arrived: arrived,
+			whole:   countEmpty(items) == 0,
 		})
 		total += files
 	}
@@ -324,6 +326,14 @@ func (chunk *Chunk) EvictOldest(keep []byte, need int) (ok bool, err error) {
 		return false, err
 	}
 	slices.SortFunc(candidates, func(a, b partial) int {
+		// One with all its chunks couldn't be put together because of a disk
+		// error, and is tried again.
+		if a.whole != b.whole {
+			if b.whole {
+				return -1
+			}
+			return 1
+		}
 		if c := strings.Compare(a.stamp, b.stamp); c != 0 {
 			return c
 		}

@@ -68,8 +68,32 @@ func TestChunkReadError(t *testing.T) {
 		if err := smtpMethod([]byte("part two"), second); !errors.Is(err, tt.want) {
 			t.Errorf("chunk file with mode %o: smtpMethod = %v, want %v", tt.mode, err, tt.want)
 		}
+		if tt.want != nil {
+			// It has all its chunks now, and isn't dropped before others.
+			if err := smtpMethod([]byte("chunk"), testFinal(1, 3)); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := ChunkDb.EvictOldest(nil, 1); !ok || err != nil {
+				t.Errorf("EvictOldest = %t, %v", ok, err)
+			}
+		}
 	}
 	if m := poolFiles(t, pool, "m"); len(m) != 1 || !strings.HasSuffix(string(m[0]), "\npart onepart two") {
 		t.Errorf("messages delivered: %q", m)
+	}
+	// With no other left it's dropped, too: the limit holds.
+	third, fourth := testFinal(1, 2), testFinal(2, 2)
+	fourth.messageID = third.messageID
+	if err := smtpMethod([]byte("part one"), third); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(pool, poolFilesNames(t, pool, "p")[0]), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := smtpMethod([]byte("part two"), fourth); !errors.Is(err, errPoolWrite) {
+		t.Fatalf("smtpMethod = %v, want %v", err, errPoolWrite)
+	}
+	if ok, err := ChunkDb.EvictOldest(nil, 1); !ok || err != nil {
+		t.Errorf("EvictOldest = %t, %v with only a complete message", ok, err)
 	}
 }
