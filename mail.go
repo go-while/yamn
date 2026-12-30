@@ -722,9 +722,10 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 		log.Infof("%s: every recipient was done with by an earlier run", filename)
 		return
 	}
-	// The mix waits for a message's first attempt.
+	// The mix waits for a message's first attempt, and the retries of those
+	// whose servers answered don't wait for others (see putOff).
 	limit := smtpTimeout
-	if failures, _ := splitPoolName(filepath.Base(filename)); failures == 0 {
+	if !isSlow(filepath.Base(filename)) {
 		limit = min(limit, firstTimeout)
 	}
 	// Temporary errors keep the file for the next pool run.  Permanent

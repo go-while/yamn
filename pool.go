@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -101,13 +100,15 @@ func sendUnmixed() {
 	var wg sync.WaitGroup
 	wg.Go(func() { sendPoolFiles(replies, 0) })
 	// Start no retry later than this, so that newer ones get their turn.
-	sendPoolFiles(dueRetries(), smtpTimeout)
+	fast, slow := bySpeed(dueRetries())
+	wg.Go(func() { sendPoolFiles(slow, smtpTimeout) })
+	sendPoolFiles(fast, smtpTimeout)
 	wg.Wait()
 }
 
 // maxRepliesPerBatch is how many remailer-* replies are sent at a time.
-// They run side by side and take one smtpTimeout at most; the rest wait for
-// the next time.  At this rate those of a whole day (maxReplies) get through.
+// They take one smtpTimeout at most, or two with a relay (see poolWorkers);
+// the rest wait for the next time.  At this rate those of a whole day (maxReplies) get through.
 const maxRepliesPerBatch = 8
 
 // A message whose delivery fails for now leaves the mix: its file is renamed
@@ -117,17 +118,27 @@ const maxRepliesPerBatch = 8
 // expire.  The next tries follow retryWait, twice and then four times that
 // after the last one, which is the file's modification time, and lateWait
 // after maxFailures: anyone can name servers for an exit to bother.
+//
+// After a try of more than slowTry it's "d<failures>s-<random>" for good.
+// Those have workers of their own, so that they only wait for each other, and
+// more time: all others get no longer than a first attempt.
 const (
 	retryWait   = 15 * time.Minute
 	lateWait    = 4 * time.Hour
 	maxFailures = 9 // counted no further
 )
 
-// putOff renames the pool file after a failed delivery.
-func putOff(filename string) {
+var slowTry = 20 * time.Second // tests shorten it
+
+// putOff renames the pool file after a failed delivery that took so long.
+func putOff(filename string, took time.Duration) {
 	failures, random := splitPoolName(filename)
+	mark := ""
+	if isSlow(filename) || took > slowTry {
+		mark = "s"
+	}
 	old := path.Join(cfg.Files.Pooldir, filename)
-	name := path.Join(cfg.Files.Pooldir, fmt.Sprintf("d%d-%s", min(failures+1, maxFailures), random))
+	name := path.Join(cfg.Files.Pooldir, fmt.Sprintf("d%d%s-%s", min(failures+1, maxFailures), mark, random))
 	now := time.Now()
 	err := os.Rename(old, name)
 	if err == nil {
@@ -146,8 +157,27 @@ func splitPoolName(filename string) (failures int, random string) {
 	if !ok || !strings.HasPrefix(n, "d") {
 		return 0, strings.TrimPrefix(filename, "m")
 	}
-	failures, _ = strconv.Atoi(n[1:])
+	failures, _ = strconv.Atoi(strings.TrimSuffix(n[1:], "s"))
 	return failures, rest
+}
+
+// isSlow reports whether a try to deliver the pool file took longer than
+// slowTry (see putOff).
+func isSlow(filename string) bool {
+	n, _, ok := strings.Cut(filename, "-")
+	return ok && strings.HasSuffix(n, "s")
+}
+
+// bySpeed takes the slow ones out of names.
+func bySpeed(names []string) (fast, slow []string) {
+	for _, name := range names {
+		if isSlow(name) {
+			slow = append(slow, name)
+		} else {
+			fast = append(fast, name)
+		}
+	}
+	return
 }
 
 // At most this much mail waits for another try.  Anyone can send mail to
@@ -159,56 +189,65 @@ const (
 
 // retryFile is a message that waits for another try.
 type retryFile struct {
-	name     string
-	failures int
-	last     time.Time // when it was tried last
+	name string
+	due  time.Time
 }
 
-// retryFiles returns the messages that wait for another try, those with the
-// fewest failures first.  Over the limits it deletes those with the most.
+// retryFiles returns the messages that wait for another try, the one that has
+// been due the longest first, so that each gets its turn when there are more
+// than can be tried.  What is over the limits is deleted at random, the slow
+// ones first: most of it is from whoever sends so much.
 func retryFiles() (files []retryFile) {
 	names, err := readDir(cfg.Files.Pooldir, "d")
 	if err != nil {
 		log.Warnf("Unable to access pool: %s", err)
 		return
 	}
+	crandom.Shuffle(names)
+	fast, slow := bySpeed(names)
+	now := time.Now()
 	var size int64
 	deleted := 0
-	for i, name := range names { // sorted, and they start with the failures
+	for _, name := range append(fast, slow...) {
+		if unsaved.finished(name) {
+			// Not deleted yet, on a read-only disk.  If it counted, others
+			// would be dropped in its place each time.
+			poolFinish(name)
+			continue
+		}
 		fi, err := os.Stat(path.Join(cfg.Files.Pooldir, name))
 		if err != nil {
 			continue
 		}
-		if size += fi.Size(); i >= maxRetryFiles || size > maxRetryBytes {
+		if size += fi.Size(); len(files) >= maxRetryFiles || size > maxRetryBytes {
 			poolFinish(name)
 			deleted++
 			continue
 		}
 		failures, _ := splitPoolName(name)
-		files = append(files, retryFile{name, failures, fi.ModTime()})
+		wait := retryWait << min(max(failures-1, 0), 2)
+		if failures >= maxFailures {
+			wait = lateWait
+		}
+		due := fi.ModTime().Add(wait)
+		if fi.ModTime().After(now) {
+			due = now // from a clock that was wrong
+		}
+		files = append(files, retryFile{name, due})
 	}
 	if deleted > 0 {
-		log.Warnf("Deleted %d messages that couldn't be delivered, those with the most failed tries, "+
-			"to keep at most %d and %d MB", deleted, maxRetryFiles, maxRetryBytes>>20)
+		log.Warnf("Deleted %d messages that couldn't be delivered, to keep at most %d and %d MB",
+			deleted, maxRetryFiles, maxRetryBytes>>20)
 	}
+	slices.SortFunc(files, func(a, b retryFile) int { return a.due.Compare(b.due) })
 	return
 }
 
-// dueRetries returns the pool files whose next try is due: those with the
-// fewest failures first, and among them the one tried last the longest ago,
-// so that each gets its turn when there are more than can be tried.
+// dueRetries returns the pool files whose next try is due, in that order.
 func dueRetries() (due []string) {
-	files := retryFiles()
-	slices.SortFunc(files, func(a, b retryFile) int {
-		return cmp.Or(cmp.Compare(a.failures, b.failures), a.last.Compare(b.last))
-	})
-	for _, f := range files {
-		wait := retryWait << min(max(f.failures-1, 0), 2)
-		if f.failures >= maxFailures {
-			wait = lateWait
-		}
-		// A time in the future is from a clock that was wrong.
-		if age := time.Since(f.last); age >= wait || age < 0 {
+	now := time.Now()
+	for _, f := range retryFiles() {
+		if !f.due.After(now) {
 			due = append(due, f.name)
 		}
 	}
@@ -227,7 +266,7 @@ func poolWorkers() int {
 	case usesSMTPRelay() && !onionDelivery():
 		return 4
 	}
-	return 20
+	return 50
 }
 
 // sendPoolFiles sends the given pool files, poolWorkers at a time, and
@@ -259,8 +298,8 @@ func sendPoolFiles(filenames []string, limit time.Duration) {
 			}()
 			if strings.HasPrefix(filename, "r") {
 				sendReplyFile(filename)
-			} else if emailPoolFile(filename) {
-				putOff(filename)
+			} else if tried := time.Now(); emailPoolFile(filename) {
+				putOff(filename, time.Since(tried))
 			}
 		}()
 	}

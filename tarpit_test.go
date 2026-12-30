@@ -167,7 +167,7 @@ func TestFirstAttemptTimeLimit(t *testing.T) {
 	if !emailPoolFile(name) {
 		t.Fatal("the first attempt waited for the slow server")
 	}
-	putOff(name)
+	putOff(name, time.Minute)
 	retries, err := readDir(cfg.Files.Pooldir, "d")
 	if err != nil || len(retries) != 1 {
 		t.Fatalf("files to try again: %q, error %v", retries, err)

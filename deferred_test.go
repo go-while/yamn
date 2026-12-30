@@ -141,25 +141,84 @@ func TestDeferredMailFlush(t *testing.T) {
 	}
 }
 
-// TestRetryOrder checks that among messages with as many failures the one
-// tried last the longest ago comes first: when there are more than one round
-// can try, always starting with the same ones would leave out the others.
-// After nine failures the next try comes after four hours.
+// TestRetryOrder checks that the message that has been due the longest comes
+// first: when there are more than one round can try, new ones would leave out
+// the others.  After nine failures the next try comes after four hours.
 func TestRetryOrder(t *testing.T) {
 	setupDeferredTest(t)
-	for name, hours := range map[string]int{"d9-a": 5, "d9-b": 7, "d9-c": 6, "d9-d": 3, "d8-g": 2, "d1-e": 1, "d2-f": 5} {
+	for name, minutes := range map[string]int{"d9-a": 300, "d9s-b": 420, "d9-c": 360, "d9-d": 180, "d8-g": 150, "d1-e": 60, "d2-f": 300} {
 		file := filepath.Join(cfg.Files.Pooldir, name)
 		if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		at := time.Now().Add(time.Duration(-hours) * time.Hour)
+		at := time.Now().Add(time.Duration(-minutes) * time.Minute)
 		if err := os.Chtimes(file, at, at); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got, want := dueRetries(), []string{"d1-e", "d2-f", "d8-g", "d9-b", "d9-c", "d9-a"}; !slices.Equal(got, want) {
+	if got, want := dueRetries(), []string{"d2-f", "d9s-b", "d9-c", "d8-g", "d9-a", "d1-e"}; !slices.Equal(got, want) {
 		t.Errorf("order %q, want %q", got, want)
 	}
+}
+
+// TestSlowServersApart checks that messages to servers that never answer don't
+// keep the others from their retries, however many they are, and that a message
+// belongs to them for good after one such try.
+func TestSlowServersApart(t *testing.T) {
+	server := setupMXDelivery(t, nil)
+	oldTimeout, oldFirst, oldSlow := smtpTimeout, firstTimeout, slowTry
+	smtpTimeout, firstTimeout, slowTry = 2*time.Second, 200*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { smtpTimeout, firstTimeout, slowTry = oldTimeout, oldFirst, oldSlow })
+	dialGood := smtpDial
+	smtpDial = func(network, address string) (net.Conn, error) {
+		if !strings.Contains(address, "silent") {
+			return dialGood(network, address)
+		}
+		c, s := net.Pipe()
+		t.Cleanup(func() { s.Close() })
+		return c, nil
+	}
+	send := func(name, to string) string {
+		t.Helper()
+		file := filepath.Join(cfg.Files.Pooldir, name)
+		if err := os.WriteFile(file, []byte("To: a@"+to+"\n\nbody\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		due := time.Now().Add(-5 * time.Hour)
+		if err := os.Chtimes(file, due, due); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	sendPoolFiles([]string{send("mfirst", "silent.invalid"), send("d2-again", "silent.invalid")}, 0)
+	server.mu.Lock()
+	server.rcptReply = map[string]string{"a@later.invalid": "451 4.7.1 try later"}
+	server.mu.Unlock()
+	sendPoolFiles([]string{send("d3s-stays", "later.invalid"), send("d3-answered", "later.invalid")}, 0)
+	if got, want := poolFilesNames(t, cfg.Files.Pooldir, "d"), []string{"d1s-first", "d3s-again", "d4-answered", "d4s-stays"}; !slices.Equal(got, want) {
+		t.Errorf("the pool has %q, want %q", got, want)
+	}
+	for i := range 2 * poolWorkers() {
+		send(fmt.Sprintf("d1s-%d", i), "silent.invalid")
+	}
+	send("d2-good", "good.invalid")
+	start := time.Now()
+	round := make(chan struct{})
+	go func() {
+		sendUnmixed()
+		close(round)
+	}()
+	for {
+		if _, _, delivered := server.result(); delivered {
+			break
+		}
+		if time.Since(start) > smtpTimeout/2 {
+			t.Error("a message waits for those to servers that never answer")
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	<-round
 }
 
 // TestSingleRunSendsWithoutDatabases checks that a single remailer run has
@@ -188,12 +247,12 @@ func TestSingleRunSendsWithoutDatabases(t *testing.T) {
 }
 
 // TestRetryLimit checks that messages to servers that never answer can't fill
-// the disk, and that those with the most failed tries go first.
+// the disk, and that those go first, not the ones that wait the longest.
 func TestRetryLimit(t *testing.T) {
 	setupDeferredTest(t)
 	// 9 messages of 200 MB, as sparse files.
-	for i := range 9 {
-		name := filepath.Join(cfg.Files.Pooldir, fmt.Sprintf("d%d-%d", i+1, 10-i))
+	for _, name := range []string{"d9-a", "d8-b", "d7-c", "d1s-e", "d1s-f", "d1s-g", "d1s-h", "d1s-i", "d1s-j"} {
+		name = filepath.Join(cfg.Files.Pooldir, name)
 		if err := os.WriteFile(name, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -202,12 +261,25 @@ func TestRetryLimit(t *testing.T) {
 		}
 	}
 	dueRetries()
-	left, err := readDir(cfg.Files.Pooldir, "d")
-	if err != nil {
-		t.Fatal(err)
+	if fast, slow := bySpeed(poolFilesNames(t, cfg.Files.Pooldir, "d")); len(fast) != 3 || len(slow) != 2 {
+		t.Errorf("kept %q and %q, want all three that were answered and two others", fast, slow)
 	}
-	if want := []string{"d1-10", "d2-9", "d3-8", "d4-7", "d5-6"}; !slices.Equal(left, want) {
-		t.Errorf("kept %q, want %q", left, want)
+	// One that couldn't be deleted doesn't count: another would go for it.
+	send := func(name string) {
+		t.Helper()
+		name = filepath.Join(cfg.Files.Pooldir, name)
+		if err := os.WriteFile(name, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Truncate(name, 200<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("d1-finished")
+	unsaved.set("d1-finished", true, nil)
+	dueRetries()
+	if left := poolFilesNames(t, cfg.Files.Pooldir, "d"); len(left) != 5 || slices.Contains(left, "d1-finished") {
+		t.Errorf("%q left, want the five from before", left)
 	}
 }
 

@@ -260,9 +260,11 @@ pool:
     min_send: 5
     # Seconds between pool runs in daemon mode (at least 120). Each run also
     # sends the waiting remailer-* replies (one attempt each, not mixed).
-    # Several files are sent at the same time (up to 20 with direct delivery or
-    # tor_socks, else 4, and as many of those tried again), so a slow mail
-    # server doesn't hold up the others.
+    # Several files are sent at the same time, so that a slow mail server
+    # doesn't hold up the others: up to 50 with direct delivery or tor_socks,
+    # else 4. As many are tried again at that time, and as many of those whose
+    # mail servers once took too long: up to 150 (or 12) connections, and 8
+    # (or 4) more for the replies.
     loop: 300
     # Delete outbound messages older than this many days (a client's after 11
     # at the latest, as remailers refuse older packets). Messages are retried
@@ -275,8 +277,8 @@ pool:
     # error (5.1.x) counts as permanent; other 5xx replies there (e.g. relaying
     # denied) are retried.
     # Expired messages are also removed while the pool is too small to send.
-    # At most 1 GB of messages (100000) wait for another try; over that, those
-    # with the most failed tries are deleted.
+    # At most 1 GB of messages (100000) wait for another try; over that some are
+    # deleted, first those whose mail servers took too long.
     max_age: 28
     # Delete mail in Maildir/.rejected (incoming mail that isn't a yamn
     # message) older than this many days. Bounces there can quote messages
