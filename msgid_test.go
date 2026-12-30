@@ -44,6 +44,22 @@ func TestNagInvalidMessageDomain(t *testing.T) {
 	}
 }
 
+// TestNagPacketAge checks the warnings about a remailer.max_age that refuses
+// fresh packets, and about a remailer.key_grace from an older example.
+func TestNagPacketAge(t *testing.T) {
+	setupTestConfig(t)
+	logged := captureLog(t)
+	nagOperator()
+	if s := logged.String(); strings.Contains(s, "max_age") || strings.Contains(s, "key_grace") {
+		t.Errorf("the defaults give a warning:\n%s", s)
+	}
+	cfg.Remailer.MaxAge, cfg.Remailer.Keygrace = 2, 15
+	nagOperator()
+	if s := logged.String(); !strings.Contains(s, "max_age is 2") || !strings.Contains(s, "key_grace is 15") {
+		t.Errorf("no warning:\n%s", s)
+	}
+}
+
 // TestMailDatesUTC checks that the Date and Message-ID an exit sets don't
 // show the remailer's time zone.
 func TestMailDatesUTC(t *testing.T) {

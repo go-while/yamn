@@ -93,6 +93,8 @@ func TestPipeReadsHeaders(t *testing.T) {
 		"/usr/sbin/sendmail -i -t":      true,
 		"/usr/sbin/sendmail -ti":        true,
 		"/usr/sbin/sendmail -it":        true,
+		"msmtp --read-recipients":       true,
+		"msmtp --read-envelope-from":    false,
 		"/usr/sbin/sendmail -i":         false,
 		"/usr/sbin/sendmail -oi":        false,
 		"/usr/sbin/sendmail -i --":      false,

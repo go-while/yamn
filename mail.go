@@ -1054,7 +1054,7 @@ func pipeReadsHeaders(execCmd string) bool {
 		if f == "--" {
 			break
 		}
-		if len(f) > 1 && f[0] == '-' && strings.Trim(f[1:], "it") == "" && strings.Contains(f, "t") {
+		if len(f) > 1 && f[0] == '-' && strings.Trim(f[1:], "it") == "" && strings.Contains(f, "t") || f == "--read-recipients" {
 			return true
 		}
 	}

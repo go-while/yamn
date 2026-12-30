@@ -134,8 +134,8 @@ mail:
     sendmail: false
     # Pipe mail to this command instead, e.g. "/usr/sbin/sendmail -i".
     # Overrides sendmail and the built-in SMTP client. The recipients are
-    # added as arguments after "--". With -t (which upstream yamn needs),
-    # no recipients are passed and the command takes them from the headers;
+    # added as arguments after "--". With -t (which upstream yamn needs) or
+    # --read-recipients, no recipients are passed and the command takes them from the headers;
     # the block list and Bcc then don't work. A command still running after
     # 5 minutes is killed, and the message is tried again later. Other users of
     # the machine can see a command's arguments: if there are any, use sendmail
@@ -176,7 +176,9 @@ mail:
     # checked: Tor encrypts the connection and the address is the server's
     # key. smtp_relay may be a .onion host too. Empty: .onion hosts are
     # skipped and mail to a .onion domain is dropped. Not used by pipe or
-    # outfile.
+    # outfile. yamn trusts whoever listens there: while Tor is down, another user
+    # of the machine could take the port and read mail and logins for .onion hosts.
+    # So don't share such a machine, or see that Tor starts before others log in
     tor_socks: ""
     # Upstream's switch for .onion MX hosts. Ignored, with a warning if set
     # without tor_socks: tor_socks alone decides.
@@ -251,7 +253,9 @@ stats:
     # used; with several pingers, only where fewer than 2*urls.key_quorum-1 of
     # them have stats within this age for a remailer.
     stale_hours: 24
-    # Also consider remailers whose keys have expired
+    # Also consider remailers whose keys have expired. Remailers delete a key soon
+    # after its last day, and drop the packet then, and until then it can be told
+    # from all others
     use_expired: false
 
 # The outbound pool mixes messages before they're sent.
@@ -317,7 +321,8 @@ remailer:
     # received message that arrived first; 0 means no limit
     chunk_limit: 10000
     # Reject packets older than this many days. Somebody who holds a packet back
-    # can tell it from the others by its dates and keys, the easier the older it is
+    # can tell it from the others by its dates and keys, the easier the older it is.
+    # The dates are up to 3 days older than the packet, so not below 5
     max_age: 7
     # Days a remailer key is valid (at least 3), and how long it's kept after its last day, for
     # packets that are still on their way (at least 1). Not longer than needed:
@@ -330,6 +335,8 @@ remailer:
     # limit of their own: anybody can send requests in a pinger's name, and with
     # one a minute use up the limit that otherwise holds (32 replies a day to
     # one mailbox), so that the pinger never gets the remailer's next key.
+    # That helps pingers that ask from a new +tag each time, as go-echolot does:
+    # an address gets one reply a day at most
     pingers: []
     # Keep running instead of doing a single pass (same as --daemon)
     daemon: false

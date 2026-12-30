@@ -481,11 +481,19 @@ func nagOperator() {
 				"unencrypted on the way to it.", cfg.Mail.TorSocks)
 		}
 	}
-	if pipeReadsHeaders(cfg.Mail.Pipe) {
+	if cfg.Remailer.MaxAge < 5 {
+		log.Warnf("remailer.max_age is %d days, but the dates in a packet are up to 3 days older "+
+			"than the packet: some that come in time are refused. Set at least 5.", cfg.Remailer.MaxAge)
+	}
+	if cfg.Remailer.Keygrace > 7 {
+		log.Warnf("remailer.key_grace is %d days: packets to old keys can be told from all others, "+
+			"and somebody who holds one back can follow it for that long. 2 days are enough.", cfg.Remailer.Keygrace)
+	}
+	if !cfg.Mail.Outfile && pipeReadsHeaders(cfg.Mail.Pipe) {
 		log.Warnf(
-			"mail.pipe %q reads the recipients from the headers (-t), "+
+			"mail.pipe %q reads the recipients from the headers (-t or --read-recipients), "+
 				"so yamn can't pass them: the block list doesn't apply "+
-				"and Bcc recipients get nothing. Remove the -t; yamn "+
+				"and Bcc recipients get nothing. Remove that option; yamn "+
 				"then passes the recipients as arguments.",
 			cfg.Mail.Pipe,
 		)
