@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,8 +67,12 @@ func TestMiddleRefusesUnknownNextHop(t *testing.T) {
 	middle, exit := setupRoundTrip(t)
 	packet := encodeTestMsg([]byte("Hello"), middle, exit)
 
-	// The middle's keyring knows nobody, so the exit is an unknown next hop.
-	Pubring = keymgr.NewPubring(filepath.Join(t.TempDir(), "pubring.mix"), filepath.Join(t.TempDir(), "mlist2.txt"))
+	// The middle's keyring has only its own key, so the exit is an unknown
+	// next hop.
+	Pubring = keymgr.NewPubring(filepath.Join(flag.Dir, "middle.key.txt"), filepath.Join(t.TempDir(), "mlist2.txt"))
+	if err := Pubring.ImportPubring(); err != nil {
+		t.Fatal(err)
+	}
 	pool := actAs(t, middle, false)
 	err := decodeMsg(packet, middle.secring)
 	if err == nil || !strings.Contains(err.Error(), "not a known remailer") {
@@ -155,5 +160,39 @@ func TestCheckNextHopExpiredAndHeld(t *testing.T) {
 	}
 	if _, err := Pubring.Get(exit.address); err == nil || !strings.Contains(err.Error(), "held by key pinning") {
 		t.Errorf("Pubring.Get(held) = %v, want held by key pinning", err)
+	}
+}
+
+// TestForwardWithoutKeyring checks that packets to forward aren't lost while
+// a remailer has no keyring, and are forwarded without readable stats.  One
+// for the remailer itself needs neither.
+func TestForwardWithoutKeyring(t *testing.T) {
+	middle, exit := setupRoundTrip(t)
+	forward := encodeTestMsg([]byte("Hello"), middle, exit)
+	randhop := encodeTestMsg([]byte("Hello"), middle)
+	loop := encodeTestMsg([]byte("Hello"), middle, middle)
+	keyring := Pubring
+	pool := actAs(t, middle, false)
+	flag.Remailer = true
+	Pubring = keymgr.NewPubring(filepath.Join(t.TempDir(), "missing"), filepath.Join(t.TempDir(), "missing"))
+	for name, packet := range map[string][]byte{"next hop": forward, "random exit": randhop} {
+		if err := decodeMsg(packet, middle.secring); !errors.Is(err, errPoolWrite) {
+			t.Errorf("%s: the packet isn't kept: %v", name, err)
+		}
+	}
+	if err := decodeMsg(loop, middle.secring); err != nil || len(poolFiles(t, pool, "i")) != 1 {
+		t.Errorf("the packet for the remailer itself isn't processed: %v", err)
+	}
+	Pubring = keyring
+	if err := os.WriteFile(filepath.Join(flag.Dir, "mlist2.txt"), []byte("damaged\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for name, packet := range map[string][]byte{"next hop": forward, "random exit": randhop} {
+		if err := decodeMsg(packet, middle.secring); err != nil {
+			t.Errorf("%s: the packet can't be processed again: %v", name, err)
+		}
+	}
+	if n := len(poolFiles(t, pool, "m")); n != 2 {
+		t.Errorf("%d packets forwarded, want 2", n)
 	}
 }

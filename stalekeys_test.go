@@ -86,4 +86,11 @@ func TestImportStatsClearsDroppedRemailer(t *testing.T) {
 	if got := Pubring.Candidates(2, 60, 99, true); !slices.Contains(got, exits[0].address) {
 		t.Errorf("broken stats file cleared existing stats: %v", got)
 	}
+	// So does reading the keyring again.
+	if err := Pubring.ImportPubring(); err != nil {
+		t.Fatal(err)
+	}
+	if got := Pubring.Candidates(2, 60, 99, true); !slices.Equal(got, []string{exits[0].address}) {
+		t.Errorf("the keyring's import cleared existing stats: %v", got)
+	}
 }

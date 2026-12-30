@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/Masterminds/log-go"
 	"github.com/crooks/yamn/crandom"
@@ -40,12 +41,16 @@ func makeChain(inChain []string) (outChain []string, err error) {
 	// Test if stats file has been modified since last imported
 	if Pubring.StatRefresh() {
 		// Try and import the modified stats file
-		err = Pubring.ImportStats()
-		if err != nil {
+		if err = Pubring.ImportStats(); err == nil {
+			log.Info("Stats updated and reimported")
+		} else if !flag.Remailer {
 			log.Warnf("Unable to read stats: %s", err)
 			return
+		} else {
+			// A remailer goes on with the last ones, or without.
+			dailyWarn(time.Now(), fmt.Sprintf("Unable to read stats: %s", err))
+			err = nil
 		}
-		log.Info("Stats updated and reimported")
 	}
 	// Check generated timestamp from stats file
 	if Pubring.HaveStats() && Pubring.StatsStale(cfg.Stats.StaleHrs) {
@@ -55,8 +60,10 @@ func makeChain(inChain []string) (outChain []string, err error) {
 			cfg.Stats.StaleHrs,
 		)
 	}
-	// If the chain contains a random remailer, we're going to need stats
-	if !Pubring.HaveStats() && IsMemberStr("*", inChain) {
+	// If the chain contains a random remailer, we're going to need stats.  A
+	// remailer without them takes any it knows, as it does when none meets the
+	// criteria: it would have to drop the message.
+	if !flag.Remailer && !Pubring.HaveStats() && IsMemberStr("*", inChain) {
 		err = errors.New("cannot use random remailers without stats")
 		log.Warn(err)
 		return

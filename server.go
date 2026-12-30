@@ -181,26 +181,7 @@ func loopServer() (err error) {
 		// Hourly events
 		if time.Since(hourly) > time.Hour {
 			log.Trace("Performing hourly events")
-			/*
-				The following two conditions try to import new
-				pubring and mlist2 URLs.  If they fail, a
-				warning is logged but no further action is
-				taken.  It's better to have old keys/stats than
-				none.
-			*/
-			// Retrieve Mlist2 and Pubring URLs
-			refreshKeyring(false)
-			// Import pubring.mix again if it has changed, or while key
-			// pinning holds a change: each hour counts as a sighting.
-			if Pubring.KeyRefresh() || Pubring.HasHeld() {
-				log.Tracef(
-					"Reimporting Public Keyring: %s",
-					cfg.Files.Pubring,
-				)
-				if err := importPubring(); err != nil {
-					log.Warnf("Importing %s: %s", cfg.Files.Pubring, err)
-				}
-			}
+			updateKeyring()
 			checkPublishedKeys(secret, time.Now())
 			// Report throughput
 			stats.report()
@@ -238,6 +219,21 @@ func loopServer() (err error) {
 		}
 	}
 	return
+}
+
+// updateKeyring downloads the public keyring and stats and imports them.  If
+// that fails, a warning is logged and the old ones stay in use.
+func updateKeyring() {
+	refreshKeyring(false)
+	// The keyring is imported again if its file has changed, and while key
+	// pinning holds a change, as each hour counts as a sighting.  With several
+	// pingers it always is: what they list can change without the merged file.
+	if len(cfg.Urls.Pingers) > 0 || Pubring.KeyRefresh() || Pubring.HasHeld() {
+		log.Tracef("Reimporting Public Keyring: %s", cfg.Files.Pubring)
+		if err := importPubring(); err != nil {
+			log.Warnf("Importing %s: %s", cfg.Files.Pubring, err)
+		}
+	}
 }
 
 // dbFailed is set when a write to the ID log or the chunk DB has failed, for
@@ -549,6 +545,18 @@ func createDirs() {
 	}
 }
 
+// errNoKeyring is returned for a packet that can't be forwarded because this
+// remailer has no keyring yet, after a start while the file can't be read or
+// the pingers can't be reached.  That's a local problem like errPoolWrite, so
+// the packet is kept.
+var errNoKeyring error = noKeyring{}
+
+type noKeyring struct{}
+
+func (noKeyring) Error() string { return "no public keyring to forward mail with" }
+
+func (noKeyring) Is(target error) bool { return target == errPoolWrite }
+
 // checkNextHop verifies the next-hop address from an intermediate header.  It
 // is set by the sender, so it must be a remailer in our public keyring and
 // must not contain characters that could inject mail headers.
@@ -664,6 +672,15 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 	if slotData.ageTimestamp() < 0 {
 		log.Warn("Packet timestamp is in the future. Rejecting")
 		return
+	}
+	// Without a keyring, a packet for another remailer is read again later, so
+	// its ID isn't recorded yet.  A middle remailer sends its messages to an exit.
+	forward := !cfg.Remailer.Exit
+	if slotData.getPacketType() == 0 {
+		forward = decodeIntermediate(slotData.packetInfo).getNextHop() != cfg.Remailer.Address
+	}
+	if forward && !Pubring.Imported() {
+		return errNoKeyring
 	}
 	// Test uniqueness of packet ID.  This runs after the checks above, so a
 	// tampered or expired copy can't record the ID and get the genuine

@@ -44,7 +44,7 @@ type Pubring struct {
 	useExpired     bool   // Consider exired keys (for Echolot)
 	pub            map[string]Remailer
 	xref           map[string]string // A cross-reference of shortnames to addresses
-	known          map[string]bool   // Every address listed in pubring.mix, expired and held included
+	known          map[string]bool   // Every address listed, expired and held included (see Known)
 	stats          bool              // Have current reliability stats been imported?
 	advertised     string            // The keyid a local server is currently advertising
 	keysImported   time.Time         // Timestamp on most recently read pubring.mix file
@@ -195,8 +195,15 @@ func (p Pubring) Put(r Remailer) {
 	p.xref[r.name] = r.Address
 }
 
+// Imported reports whether a public keyring has been read.
+func (p Pubring) Imported() bool {
+	return !p.keysImported.IsZero()
+}
+
 // Known reports whether addr is listed in the public keyring, even if its
-// key has expired or is held by key pinning.
+// key has expired or is held by key pinning.  With several pingers it's
+// enough if a quorum of them lists the address: after a key change they may
+// not agree on the key for a while, and then the merged keyring has none.
 func (p Pubring) Known(addr string) bool {
 	if _, ok := p.pub[addr]; ok {
 		return true
@@ -500,13 +507,24 @@ func (p *Pubring) ImportPubring() (err error) {
 		seen.add(rems, stat.ModTime())
 	} else {
 		seen = newSightings(p.quorum)
+		listed := make(map[string]int)
 		for _, src := range p.sources() {
 			entries, err := readPubring(bytes.NewReader(src.Pubring), now, true, func(string, ...any) {})
 			if err != nil {
 				continue
 			}
 			all = append(all, entries...)
+			addrs := make(map[string]bool)
+			for _, r := range entries {
+				addrs[r.Address] = true
+			}
+			for addr := range addrs {
+				listed[addr]++
+			}
 			seen.add(slices.DeleteFunc(entries, p.expired), src.Fetched)
+		}
+		for addr, n := range listed {
+			known[addr] = known[addr] || n >= p.quorum
 		}
 	}
 	p.held, p.pinEvents = nil, nil
@@ -518,14 +536,19 @@ func (p *Pubring) ImportPubring() (err error) {
 		}
 	}
 	// Replace the keys, so keys that left the file are dropped.
+	old := p.pub
 	p.pub = make(map[string]Remailer)
 	p.xref = make(map[string]string)
 	p.known = known
 	for _, rem := range rems {
+		// The stats are kept in the keys.  The last ones stay in use until
+		// they can be read again.
+		if o := old[rem.Address]; o.name == rem.name {
+			rem.latent, rem.uptime = o.latent, o.uptime
+		}
 		p.Put(rem)
 	}
-	// The stats are kept in the keys: read them again on next use.
-	p.statsImported = time.Time{}
+	p.statsImported = time.Time{} // read them again on next use
 	// Set key imported timestamp
 	p.keysImported = stat.ModTime()
 	return

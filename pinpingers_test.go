@@ -152,3 +152,39 @@ func TestPinnedNameOutvoted(t *testing.T) {
 		}
 	}
 }
+
+// TestCheckNextHopPingersDisagree checks that mail is still forwarded to a
+// remailer whose address the pingers agree on, but not its key, and not to an
+// address that only one pinger lists.
+func TestCheckNextHopPingersDisagree(t *testing.T) {
+	old, _ := pingerKey("alpha", 1)
+	next, _ := pingerKey("alpha", 2)
+	beta, _ := pingerKey("beta", 3)
+	single, _ := pingerKey("gamma", 4)
+	other, _ := pingerKey("gamma", 5)
+	for _, pinning := range []string{"hold", "off"} {
+		p := setupPinPingers(t)
+		cfg.Urls.KeyPinning = pinning
+		p.download("a", next+beta+single, 0)
+		p.download("b", old+beta, 0)
+		p.download("c", beta, 0)
+		if p.load() {
+			t.Errorf("pinning %s: a key that one pinger lists is used", pinning)
+		}
+		if err := checkNextHop("alpha@example.org"); err != nil {
+			t.Errorf("pinning %s: %v", pinning, err)
+		}
+		if err := checkNextHop("gamma@example.org"); err == nil {
+			t.Errorf("pinning %s: an address that one pinger lists is accepted", pinning)
+		}
+		// A running remailer notices when that changes, although the merged
+		// keyring stays the same.
+		p.download("a", next+beta, 0)
+		p.download("b", old+beta+single, 0)
+		p.download("c", beta+other, 0)
+		updateKeyring()
+		if err := checkNextHop("gamma@example.org"); err != nil {
+			t.Errorf("pinning %s: %v although two pingers list the address now", pinning, err)
+		}
+	}
+}

@@ -515,7 +515,7 @@ func processMail(secret *keymgr.Secring) (err error) {
 		err = decodeSafely(msg, secret)
 		if errors.Is(err, errPoolWrite) {
 			// A local problem, so keep the mail for the next run.
-			log.Warnf("%s: keeping the mail: %s", key, err)
+			logKept(key, err)
 			requeueMail(dir, key)
 			continue
 		}
@@ -529,6 +529,16 @@ func processMail(secret *keymgr.Secring) (err error) {
 		trimRejected()
 	}
 	return
+}
+
+// logKept logs that a packet waits for the next run because of err.  Without
+// a keyring that can be for hours, so then it's once a day.
+func logKept(name string, err error) {
+	if errors.Is(err, errNoKeyring) {
+		dailyWarn(time.Now(), "Keeping packets for later: "+err.Error())
+		return
+	}
+	log.Warnf("%s: keeping the packet: %s", name, err)
 }
 
 // requeueMail moves a message back from cur to new in the Maildir, so the
@@ -699,7 +709,7 @@ func processInpool(prefix string, secret *keymgr.Secring) {
 		err = decodeSafely(msg, secret)
 		if errors.Is(err, errPoolWrite) {
 			// Keep the file to try again on the next run.
-			log.Warnf("%s: keeping it in the pool: %s", f, err)
+			logKept(f, err)
 			continue
 		}
 		logDecodeError(err, log.Warn)
