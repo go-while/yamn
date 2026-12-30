@@ -297,7 +297,8 @@ remailer:
     address: mix@nowhere.invalid
     # Deliver messages to final recipients. A middle remailer (false) forwards
     # single-packet messages to a random exit instead (multi-chunk messages
-    # need an exit remailer as the last hop).
+    # need an exit remailer as the last hop). After a change from true to
+    # false, messages that were accepted before are still delivered.
     exit: false
     # Largest message an exit delivers, in kB; 0 means no limit
     max_size: 0

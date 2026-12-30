@@ -51,7 +51,7 @@ func readMessage(r io.Reader, name string) []byte {
 	limited := &io.LimitedReader{R: r, N: maxMessageRead + 1}
 	msg, err := mail.ReadMessage(limited)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s: Malformed mail message\n", name)
+		fmt.Fprintf(os.Stderr, "%s: Malformed mail message (a text without headers needs an empty line at its beginning)\n", name)
 		os.Exit(1)
 	}
 	trimHeaderNames(msg.Header)

@@ -15,8 +15,10 @@ or pseudonymously.
 
 In the non-interactive mode, Yamn reads a message from  its  standard  input
 or from a Maildir.  Destination address and input file can be specified in the
-command line.  If no address is given in  the  command line,  the  input  file
-is expected to contain a message complete with mail headers.
+command line.  The input file has to be a message with mail headers, at least one
+with a recipient if no address is given in the command line, then an empty line
+and the text.  A text without headers needs an empty line at its beginning, or
+yamn takes its first lines for headers.
 
 .SH OPTIONS
 .TP
@@ -234,7 +236,9 @@ would undo the mixing.
 A client's mails that have waited for more than 11 days are deleted, not sent:
 remailers refuse old packets.  The dates in a packet are close to when it was
 encrypted, so send within a day or two, or the remailers it passes can tell it
-from the others.
+from the others.  A message in several packets can be lost if some of them come
+much later than the others: exits keep an incomplete message for about a week by
+default.
 .TP
 .B "--stdout"
 Write the encrypted mails to STDOUT instead of storing them in the Pool, so
@@ -583,7 +587,10 @@ is set, to
 .I socks5h://127.0.0.1:9050
 for example.  yamn uses it for http URLs, too, unless
 .B HTTP_PROXY
-names another proxy for them.
+names another proxy for them.  Programs started by cron or systemd don't have the
+variables of your shell: for a scheduled
+.BR --refresh ,
+set it in the crontab line or in the unit.
 .SS Several pingers
 By default the keyring and statistics come from a single pinger
 .RB ( urls.pubring
