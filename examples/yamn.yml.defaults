@@ -305,8 +305,11 @@ remailer:
     chunk_limit: 10000
     # Reject packets older than this many days
     max_age: 14
-    # Days a remailer key is valid, and how long it's kept after expiring
+    # Days a remailer key is valid, and how long it's kept after expiring: at
+    # least max_age + 1 days, as packets to it still arrive until then (shorter
+    # values are raised to that). Whoever gets hold of the secret keyring can
+    # read recorded packets to the keys in it
     key_life: 14
-    key_grace: 28
+    key_grace: 15
     # Keep running instead of doing a single pass (same as --daemon)
     daemon: false

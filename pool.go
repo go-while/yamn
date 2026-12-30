@@ -12,6 +12,7 @@ import (
 	"net/mail"
 	"os"
 	"path"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,8 +41,10 @@ func serverPoolOutboundSend() {
 	}
 	sleepFor := time.Duration(cfg.Pool.Loop) * time.Second
 	unlock, err := lockPool()
+	if err != nil {
+		log.Warnf("Not sending from the pool yet: %s", err)
+	}
 	for err != nil {
-		log.Infof("Not sending from the pool yet: %s", err)
 		rest(10 * time.Second)
 		if stopping() {
 			return
@@ -246,6 +249,11 @@ func sendPoolFiles(filenames []string, limit time.Duration) {
 		wg.Add(1)
 		go func() {
 			defer func() {
+				if r := recover(); r != nil {
+					// It would end the daemon again after every start.
+					log.Errorf("%s: dropped, as sending it panicked: %v\n%s", filename, r, debug.Stack())
+					poolFinish(filename)
+				}
 				<-sem
 				wg.Done()
 			}()
@@ -485,15 +493,16 @@ func (u *unsavedNotes) finished(filename string) bool { return u.get(filename).f
 const maxMaildirRead = 1 << 20
 
 // readMaildirEntry opens a Maildir file once, parses its headers and body
-// within maxMaildirRead bytes, and closes it before returning.
+// within maxMaildirRead bytes, and closes it before returning.  An error
+// without a rejectReason is a local problem, such as too many open files.
 func readMaildirEntry(dir maildir.Dir, key string) (head mail.Header, msg []byte, rejectReason string, err error) {
 	filename, err := dir.Filename(key)
 	if err != nil {
-		return nil, nil, "reading message failed", err
+		return nil, nil, "", err
 	}
 	f, err := os.Open(filename)
 	if err != nil {
-		return nil, nil, "reading message failed", err
+		return nil, nil, "", err
 	}
 	defer f.Close()
 	mailMsg, err := mail.ReadMessage(io.LimitReader(f, maxMaildirRead))
@@ -555,6 +564,15 @@ func processMail(secret *keymgr.Secring) (err error) {
 			}
 			rejectMail(dir, key, rejectReason, rerr)
 			rejected = true
+			continue
+		}
+		if rerr != nil {
+			// Without the file's name: all of them can have the problem.
+			if pe := (*os.PathError)(nil); errors.As(rerr, &pe) {
+				rerr = pe.Err
+			}
+			dailyWarn(time.Now(), "Keeping mail that can't be read: "+rerr.Error())
+			requeueMail(dir, key)
 			continue
 		}
 		// The Subject determines if the message needs remailer-foo handling

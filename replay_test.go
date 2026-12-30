@@ -23,11 +23,20 @@ func TestReplayLogDays(t *testing.T) {
 }
 
 // TestDefaultReplayLogDays checks that the default config doesn't need
-// clamping.
+// clamping, and that a secret key is kept for as long as packets to it are
+// accepted, not longer: whoever gets hold of it could read recorded ones.
 func TestDefaultReplayLogDays(t *testing.T) {
 	setupTestConfig(t)
 	if cfg.Remailer.IDexp < cfg.Remailer.MaxAge+1 {
 		t.Errorf("Default id_expire (%d) is shorter than max_age+1 (%d)", cfg.Remailer.IDexp, cfg.Remailer.MaxAge+1)
+	}
+	if cfg.Remailer.Keygrace != cfg.Remailer.MaxAge+1 {
+		t.Errorf("Default key_grace is %d, want max_age+1 (%d)", cfg.Remailer.Keygrace, cfg.Remailer.MaxAge+1)
+	}
+	// Who accepts older packets needs the key for longer.
+	cfg.Remailer.MaxAge = 21
+	if got := keyGraceDays(); got != 22 {
+		t.Errorf("with max_age 21 a key is kept for %d days, want 22", got)
 	}
 }
 

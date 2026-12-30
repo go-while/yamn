@@ -1027,6 +1027,8 @@ func execSend(payload []byte, execCmd string, sendTo []string) (err error) {
 	sendmail.Stdin = bytes.NewReader(payload)
 	sendmail.Stdout = os.Stdout
 	sendmail.Stderr = os.Stderr
+	// Its children can outlive it, with the message still unread.
+	sendmail.WaitDelay = pipeWaitDelay
 	err = sendmail.Run()
 	if ctx.Err() != nil {
 		err = fmt.Errorf("killed after %s: %w", pipeTimeout, ctx.Err())
@@ -1037,8 +1039,12 @@ func execSend(payload []byte, execCmd string, sendTo []string) (err error) {
 	return
 }
 
-// pipeTimeout is how long the mail.pipe command may run.  Tests shorten it.
-var pipeTimeout = 5 * time.Minute
+// pipeTimeout is how long the mail.pipe command may run, and pipeWaitDelay how
+// long yamn waits for its children after that.  Tests shorten them.
+var (
+	pipeTimeout   = 5 * time.Minute
+	pipeWaitDelay = 10 * time.Second
+)
 
 // isLoopbackHost reports whether host is the local machine, where mail
 // travels without leaving the host and plaintext SMTP is acceptable.

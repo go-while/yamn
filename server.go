@@ -65,7 +65,7 @@ func loopServer() (err error) {
 	secret.SetName(cfg.Remailer.Name)
 	secret.SetAddress(cfg.Remailer.Address)
 	secret.SetExit(cfg.Remailer.Exit)
-	secret.SetValidity(cfg.Remailer.Keylife, cfg.Remailer.Keygrace)
+	secret.SetValidity(cfg.Remailer.Keylife, keyGraceDays())
 	secret.SetVersion(version)
 	// Check what the pingers publish for this remailer.
 	checkPublishedKeys(secret, time.Now())
@@ -603,6 +603,21 @@ func replayLogDays() int {
 		days,
 	)
 	return days
+}
+
+// keyGraceDays returns how many days a secret key is kept after its last day.
+// Packets to it still arrive until they are max_age days old, and they could
+// not be read with a shorter key_grace.
+func keyGraceDays() int {
+	minimum := cfg.Remailer.MaxAge + 1
+	if cfg.Remailer.Keygrace < minimum {
+		log.Warnf(
+			"remailer.key_grace (%d days) must be at least remailer.max_age+1 (%d), or packets are lost. Using %d days.",
+			cfg.Remailer.Keygrace, minimum, minimum,
+		)
+		return minimum
+	}
+	return cfg.Remailer.Keygrace
 }
 
 // decodeSafely runs decodeMsg and turns a panic into an error.  Received

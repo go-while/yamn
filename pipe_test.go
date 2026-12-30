@@ -126,6 +126,20 @@ func TestExecSendTimeout(t *testing.T) {
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("execSend took %s", d)
 	}
+	// A child of the command that lives on with the mail unread.
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nsleep 30 <&0 &\nwait\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldDelay := pipeWaitDelay
+	pipeWaitDelay = 200 * time.Millisecond
+	t.Cleanup(func() { pipeWaitDelay = oldDelay })
+	start = time.Now()
+	if err := execSend(make([]byte, 1<<20), script, []string{"a@example.invalid"}); err == nil {
+		t.Error("Expected an error from the command's child")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("execSend took %s with a child that lives on", d)
+	}
 	if err := execSend([]byte("x"), "   ", nil); err == nil {
 		t.Error("An empty command should be an error")
 	}

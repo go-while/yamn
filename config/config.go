@@ -575,7 +575,7 @@ func (f *Flags) newConfig() *Config {
 	// Discard messages if packet timestamp exceeds this age in days
 	c.Remailer.MaxAge = 14
 	c.Remailer.Keylife = 14
-	c.Remailer.Keygrace = 28
+	c.Remailer.Keygrace = 15
 	c.Remailer.Daemon = false
 	return c
 }

@@ -210,3 +210,14 @@ func TestRetryLimit(t *testing.T) {
 		t.Errorf("kept %q, want %q", left, want)
 	}
 }
+
+// TestSendPanic checks that a message which makes the sending code panic is
+// dropped: the daemon would end with every start again.
+func TestSendPanic(t *testing.T) {
+	setupMXDelivery(t, nil)
+	smtpDial = func(string, string) (net.Conn, error) { panic("a bug") }
+	sendPoolFiles([]string{filepath.Base(writePoolMessage(t, "To: a@example.invalid\n"))}, 0)
+	if left := poolFilesNames(t, cfg.Files.Pooldir, ""); len(left) > 0 {
+		t.Errorf("%q left in the pool", left)
+	}
+}

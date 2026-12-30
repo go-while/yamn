@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -205,5 +206,32 @@ func TestRejectedMailLimit(t *testing.T) {
 	// The new one and the newest 25 of 10 MB fit.
 	if len(names) != 26 || slices.Contains(names, "04.mail:2,") || !slices.Contains(names, "05.mail:2,") {
 		t.Errorf("%d rejected mails kept, want the newest 26: %q", len(names), names)
+	}
+}
+
+// TestUnreadableMailStays checks that a mail which can't be opened just now,
+// with too many files open for example, isn't rejected: it may be a packet.
+func TestUnreadableMailStays(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs file modes")
+	}
+	_, exit := setupRoundTrip(t)
+	actAs(t, exit, true)
+	cfg.Files.Maildir = filepath.Join(t.TempDir(), "Maildir")
+	dir := maildir.Dir(cfg.Files.Maildir)
+	if err := dir.Create(); err != nil {
+		t.Fatal(err)
+	}
+	deliverMail(t, dir, []byte("To: x\n\nbody\n"))
+	names, err := filepath.Glob(filepath.Join(cfg.Files.Maildir, "new", "*"))
+	if err != nil || len(names) != 1 {
+		t.Fatalf("mails %q, %v", names, err)
+	}
+	if err := os.Chmod(names[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	processMail(exit.secring)
+	if n, err := dir.UnseenCount(); err != nil || n != 1 {
+		t.Errorf("%d mails wait for the next run (%v), want 1", n, err)
 	}
 }
