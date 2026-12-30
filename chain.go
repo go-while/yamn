@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/Masterminds/log-go"
@@ -141,7 +142,7 @@ func makeChain(inChain []string, avoid ...string) (outChain []string, err error)
 				if len(outChain) == 0 {
 					// Construct a list of suitable exit remailers
 					log.Info("Constructing relaxed list of Exit remailers")
-					candidates = suitable(0, 480, 0, true)
+					candidates = suitable(0, math.MaxInt, 0, true)
 					log.Infof(
 						"Discovered %d Exit Remailers matching relaxed criteria",
 						len(candidates),
@@ -149,7 +150,7 @@ func makeChain(inChain []string, avoid ...string) (outChain []string, err error)
 				} else {
 					// Construct a list of all suitable remailers
 					log.Info("Constructing relaxed list of candidate remailers")
-					candidates = suitable(0, 480, 0, false)
+					candidates = suitable(0, math.MaxInt, 0, false)
 					log.Infof(
 						"Discovered %d candidate Remailers matching relaxed criteria",
 						len(candidates),

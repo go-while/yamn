@@ -196,3 +196,47 @@ func TestForwardWithoutKeyring(t *testing.T) {
 		t.Errorf("%d packets forwarded, want 2", n)
 	}
 }
+
+// TestRandomExitUnusable checks that a middle remailer keeps the messages that
+// it has to send to an exit while the keyring has none whose key can be used,
+// and sends them later, however slow that exit is.
+func TestRandomExitUnusable(t *testing.T) {
+	middle, exit := setupRoundTrip(t)
+	packet := encodeTestMsg([]byte("Hello"), middle)
+	loop := encodeTestMsg([]byte("Hello"), middle, middle)
+	pool := actAs(t, middle, false)
+	flag.Remailer = true
+	pubringFile := filepath.Join(flag.Dir, "pubring.mix")
+	orig, err := os.ReadFile(pubringFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expireKey(t, pubringFile, exit.address)
+	if err := Pubring.ImportPubring(); err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeMsg(packet, middle.secring); !errors.Is(err, errPoolWrite) {
+		t.Errorf("the only exit's key has expired: the packet isn't kept: %v", err)
+	}
+	if err := decodeMsg(loop, middle.secring); err != nil {
+		t.Errorf("the packet for the remailer itself isn't processed: %v", err)
+	}
+	if err := os.WriteFile(pubringFile, orig, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Pubring.ImportPubring(); err != nil {
+		t.Fatal(err)
+	}
+	stats := "Generated: " + time.Now().UTC().Format("Mon 02 Jan 2006 15:04:05 GMT") + "\n\n" +
+		"Mixmaster    Latent-Hist   Latent  Uptime-Hist   Uptime  Options\n" + strings.Repeat("-", 64) + "\n" +
+		"exit         999999999999  30:00   ++++++++++++  12.0%\n\n"
+	if err := os.WriteFile(filepath.Join(flag.Dir, "mlist2.txt"), []byte(stats), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := decodeMsg(packet, middle.secring); err != nil {
+		t.Errorf("the packet can't be processed again: %v", err)
+	}
+	if n := len(poolFiles(t, pool, "m")); n != 1 {
+		t.Errorf("%d messages sent to the exit, want 1", n)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/mail"
 	"os"
@@ -561,13 +562,13 @@ func createDirs() {
 
 // errNoKeyring is returned for a packet that can't be forwarded because this
 // remailer has no keyring yet, after a start while the file can't be read or
-// the pingers can't be reached.  That's a local problem like errPoolWrite, so
-// the packet is kept.
+// the pingers can't be reached, or knows no exit for it whose key can be used.
+// That's a local problem like errPoolWrite, so the packet is kept.
 var errNoKeyring error = noKeyring{}
 
 type noKeyring struct{}
 
-func (noKeyring) Error() string { return "no public keyring to forward mail with" }
+func (noKeyring) Error() string { return "no public keyring to forward mail with, or no exit in it" }
 
 func (noKeyring) Is(target error) bool { return target == errPoolWrite }
 
@@ -704,11 +705,13 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 	}
 	// Without a keyring, a packet for another remailer is read again later, so
 	// its ID isn't recorded yet.  A middle remailer sends its messages to an exit.
-	forward := !cfg.Remailer.Exit
+	var ready bool
 	if slotData.getPacketType() == 0 {
-		forward = decodeIntermediate(slotData.packetInfo).getNextHop() != cfg.Remailer.Address
+		ready = Pubring.Imported() || decodeIntermediate(slotData.packetInfo).getNextHop() == cfg.Remailer.Address
+	} else {
+		ready = cfg.Remailer.Exit || len(Pubring.Candidates(0, math.MaxInt, 0, true)) > 0
 	}
-	if forward && !Pubring.Imported() {
+	if !ready {
 		return errNoKeyring
 	}
 	// Test uniqueness of packet ID.  This runs after the checks above, so a
