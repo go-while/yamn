@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -56,11 +57,15 @@ func TestImportRejectsInvalid(t *testing.T) {
 	writeMbox(&mbox, []byte("To: someone@example.invalid\n\nJust a normal mail.\n"))
 	writeMbox(&mbox, good)
 	writeMbox(&mbox, []byte("Subject: no recipient\n\nhello\n"))
+	writeMbox(&mbox, []byte("To: someone@example.invalid\n\n::\nRemailer-Type: yamn\n\n-----BEGIN REMAILER MESSAGE-----\n\x1b[2KImported\n"))
 
 	cfg.Files.Pooldir = t.TempDir()
 	imported, errs := importMails(&mbox)
-	if imported != 1 || len(errs) != 2 {
-		t.Fatalf("importMails: imported %d, errors %v; want 1 imported and 2 errors", imported, errs)
+	if imported != 1 || len(errs) != 3 {
+		t.Fatalf("importMails: imported %d, errors %v; want 1 imported and 3 errors", imported, errs)
+	}
+	if err := errs[2].Error(); !strings.Contains(err, "Imported") || strings.Contains(err, "\x1b") {
+		t.Errorf("a line of the mail goes to the terminal as it is: %q", err)
 	}
 	if n := len(poolFiles(t, cfg.Files.Pooldir, "m")); n != 1 {
 		t.Fatalf("Only the valid mail should be pooled, got %d", n)

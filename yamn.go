@@ -151,7 +151,7 @@ func main() {
 		}
 		imported, errs := importMails(os.Stdin)
 		for _, err := range errs {
-			fmt.Fprintf(os.Stderr, "Not imported: %s\n", err)
+			fmt.Fprintf(clientOutput, "Not imported: %s\n", err)
 		}
 		fmt.Fprintf(os.Stderr, "Imported %d mails into the pool\n", imported)
 		notImported = len(errs)

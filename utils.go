@@ -393,7 +393,7 @@ scan:
 			// Expecting size
 			statedLen, err = strconv.Atoi(line)
 			if err != nil {
-				err = fmt.Errorf("unable to extract payload size from %s", line)
+				err = fmt.Errorf("unable to extract payload size from %.80q", line)
 				return
 			}
 			scanPhase = 3
