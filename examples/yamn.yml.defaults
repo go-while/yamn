@@ -135,7 +135,9 @@ mail:
     # added as arguments after "--". With -t (which upstream yamn needs),
     # no recipients are passed and the command takes them from the headers;
     # the block list and Bcc then don't work. A command still running after
-    # 5 minutes is killed, and the message is tried again later.
+    # 5 minutes is killed, and the message is tried again later. Other users of
+    # the machine can see a command's arguments: if there are any, use sendmail
+    # above with smtp_relay localhost instead.
     pipe: ""
     # Write outbound mail to files in the pool instead of sending it (testing).
     # Overrides all other delivery options.
