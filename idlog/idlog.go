@@ -35,15 +35,16 @@ func (i *IDLog) Close() {
 }
 
 // Unique tests the existence of a key and inserts it if it's not there.
-// The data inserted is a Gob'd expiry date.  After an error it isn't known
-// whether the key is unique, and nothing is recorded.  Once a write has
-// failed, goleveldb refuses all others until the database is opened again.
+// The data inserted is a Gob'd expiry date.  An error with unique set means
+// that the key is new, but writing it failed.  It can be there all the same
+// when the database is opened again, which has to be done before the next
+// write: goleveldb refuses that one, or, if only the sync failed, gives it the
+// same number, and afterwards finds the first of the two only.
 func (i *IDLog) Unique(key []byte) (unique bool, err error) {
 	_, err = i.db.Get(key, nil)
 	if errors.Is(err, leveldb.ErrNotFound) {
 		// This condition indicates we don't know this key
-		err = i.put(key)
-		return err == nil, err
+		return true, i.put(key)
 	}
 	// Without an error the DB already contains the key: we've already
 	// processed this packet and don't want to process it again.

@@ -607,7 +607,7 @@ func processMail(secret *keymgr.Secring) (err error) {
 	)
 	rejected := false
 	for _, key := range keys {
-		if stopping() {
+		if stopping() || dbFailed && reopenDBs() != nil {
 			break
 		}
 		// Increment inbound Email counter
@@ -838,7 +838,7 @@ func processInpool(prefix string, secret *keymgr.Secring) {
 	poolSize := len(poolFiles)
 	processed := 0
 	for _, f := range poolFiles {
-		if stopping() {
+		if stopping() || dbFailed && reopenDBs() != nil {
 			break
 		}
 		filename := path.Join(cfg.Files.Pooldir, f)

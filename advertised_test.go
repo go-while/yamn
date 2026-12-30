@@ -213,6 +213,9 @@ func TestDiskErrorAtMidnight(t *testing.T) {
 			t.Error("the files were written")
 		}
 	}
+	if !dbFailed {
+		t.Error("the databases aren't opened again: a midnight task can have failed to write them")
+	}
 	if got, err := os.ReadFile(cfg.Files.Pubkey); err != nil || !bytes.Equal(got, want) {
 		t.Errorf("key.txt is %q (error %v), want the old one", got, err)
 	}

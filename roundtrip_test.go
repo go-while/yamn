@@ -46,7 +46,10 @@ func newTestRemailer(t *testing.T, dir, name string, exit bool) (*testRemailer, 
 func setupRoundTrip(t *testing.T) (middle, exit *testRemailer) {
 	t.Helper()
 	oldCfg, oldFlag, oldPubring, oldIDDb := cfg, flag, Pubring, IDDb
-	t.Cleanup(func() { cfg, flag, Pubring, IDDb = oldCfg, oldFlag, oldPubring, oldIDDb })
+	t.Cleanup(func() {
+		cfg, flag, Pubring, IDDb = oldCfg, oldFlag, oldPubring, oldIDDb
+		dbFailed, unforgotten = false, nil
+	})
 
 	dir := t.TempDir()
 	// An empty config file stops ParseConfig finding a real yamn.yml.

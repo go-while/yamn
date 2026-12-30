@@ -141,7 +141,6 @@ func loopServer() (err error) {
 				rest(60 * time.Second)
 				continue
 			}
-			log.Info("Opened the ID log and the chunk database again after a write error")
 		}
 		// Process the inbound Pool
 		processInpool("i", secret)
@@ -201,8 +200,7 @@ func loopServer() (err error) {
 	} // End of server loop
 	// Release the databases before sending: a single run that sends for
 	// long mustn't keep the next one from reading mail.
-	IDDb.Close()
-	ChunkDb.Close()
+	closeDBs()
 	if !runAsDaemon {
 		// A single run reads, processes and sends: without the daemon's
 		// pool goroutine, send one pool batch (and the remailer-*
@@ -237,11 +235,12 @@ func updateKeyring() {
 }
 
 // dbFailed is set when a write to the ID log or the chunk DB has failed, for
-// example on a full disk.  goleveldb then refuses every write until the
-// database is opened again.
+// example on a full disk.  Both are opened again before the next packet: it
+// could be replayed otherwise (see IDLog.Unique).
 var dbFailed bool
 
-// unforgotten holds the packet IDs that IDDb.Forget couldn't delete.
+// unforgotten holds the IDs of packets that are kept, which may be in the ID
+// log: it failed to write or to delete them.
 var unforgotten [][]byte
 
 // dbWriteError returns err as a local write failure, so the packet is kept
@@ -283,7 +282,21 @@ func reopenDBs() error {
 		unforgotten = unforgotten[1:]
 	}
 	dbFailed = false
+	log.Info("Opened the ID log and the chunk database again after a write error")
 	return nil
+}
+
+// closeDBs closes the databases.  After a failed write they are opened again
+// first: the next run doesn't know the IDs in unforgotten and would take the
+// packets that are kept for replays.
+func closeDBs() {
+	if dbFailed {
+		if err := reopenDBs(); err != nil {
+			log.Warnf("Opening the databases again after a write error: %s", err)
+		}
+	}
+	IDDb.Close()
+	ChunkDb.Close()
 }
 
 // maintain runs one of the daemon's midnight tasks.  They panic when they
@@ -294,6 +307,7 @@ func maintain(task string, run func()) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Errorf("%s failed: %v", task, r)
+			dbFailed = true // maybe
 		}
 	}()
 	run()
@@ -702,6 +716,9 @@ func decodeV2(d *decMessage, slotDataBytes []byte) (err error) {
 	// packet rejected as a replay.
 	unique, err := IDDb.Unique(slotData.getPacketID())
 	if err != nil {
+		if unique {
+			unforgotten = append(unforgotten, slotData.getPacketID())
+		}
 		return dbWriteError("ID log", err)
 	}
 	if !unique {
@@ -850,6 +867,10 @@ func smtpMethod(plain []byte, final *slotFinal) (err error) {
 	// We're an exit and this is a multi-chunk message
 	// This saves losts of -1's as slices start at 0 and chunks at 1
 	cslot := final.getChunkNum() - 1
+	if _, serr := os.Stat(path.Join(cfg.Files.Pooldir, chunks[cslot])); errors.Is(serr, os.ErrNotExist) {
+		// Writing this record failed the last time (see insert), but it's there.
+		chunks[cslot] = ""
+	}
 	var chunkFilename string
 	insert := func() error {
 		err := ChunkDb.Insert(final.getMessageID(), chunks)

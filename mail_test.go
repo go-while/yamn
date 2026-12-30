@@ -26,7 +26,7 @@ import (
 func setupTestConfig(t *testing.T) {
 	t.Helper()
 	oldCfg, oldFlag := cfg, flag
-	t.Cleanup(func() { cfg, flag = oldCfg, oldFlag })
+	t.Cleanup(func() { cfg, flag, dbFailed = oldCfg, oldFlag, false })
 	dir := t.TempDir()
 	cfgFile := filepath.Join(dir, "yamn.yml")
 	if err := os.WriteFile(cfgFile, []byte("---\n"), 0600); err != nil {

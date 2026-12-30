@@ -140,19 +140,23 @@ func TestExpireBadValue(t *testing.T) {
 }
 
 // TestUniqueWriteError checks that a key that can't be stored gives an error
-// and isn't taken for a known one.
+// and isn't taken for a known one, as after an error of the read.
 func TestUniqueWriteError(t *testing.T) {
 	i, _ := newTestIDLog(t)
 	if err := i.db.SetReadOnly(); err != nil {
 		t.Fatal(err)
 	}
 	for n := 0; n < 2; n++ {
-		if u, err := i.Unique([]byte("packet-1")); u || err == nil {
-			t.Errorf("Unique = %v, %v, want an error", u, err)
+		if u, err := i.Unique([]byte("packet-1")); !u || err == nil {
+			t.Errorf("Unique = %v, %v, want a new key and an error", u, err)
 		}
 	}
 	if err := i.Forget([]byte("packet-1")); err == nil {
 		t.Error("Forget: no error")
+	}
+	i.Close()
+	if u, err := i.Unique([]byte("packet-1")); u || err == nil {
+		t.Errorf("Unique = %v, %v after closing the log, want only an error", u, err)
 	}
 }
 

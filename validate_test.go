@@ -85,6 +85,29 @@ func TestSmtpMethodChunks(t *testing.T) {
 	}
 }
 
+// TestChunkFileGone checks that a chunk is stored again if its record names a
+// file that is gone, as after a failed write of the record.
+func TestChunkFileGone(t *testing.T) {
+	pool := setupChunkDb(t)
+	first, second := testFinal(1, 2), testFinal(2, 2)
+	second.messageID = first.messageID
+	store := func(text string, chunk *slotFinal) {
+		t.Helper()
+		if err := smtpMethod([]byte(text), chunk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store("part one", first)
+	for _, name := range poolFilesNames(t, pool, "p") {
+		poolDelete(name)
+	}
+	store("part one", first)
+	store("part two", second)
+	if m := poolFiles(t, pool, "m"); len(m) != 1 || !strings.HasSuffix(string(m[0]), "\npart onepart two") {
+		t.Errorf("messages delivered: %q", m)
+	}
+}
+
 // TestSmtpMethodChunkCountMismatch checks that a chunk whose header disagrees
 // with the stored record for the same message is rejected without panicking.
 func TestSmtpMethodChunkCountMismatch(t *testing.T) {
