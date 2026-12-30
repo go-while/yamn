@@ -174,8 +174,11 @@ func TestCheckNextHopPingersDisagree(t *testing.T) {
 		if err := checkNextHop("alpha@example.org"); err != nil {
 			t.Errorf("pinning %s: %v", pinning, err)
 		}
-		if err := checkNextHop("gamma@example.org"); err == nil {
-			t.Errorf("pinning %s: an address that one pinger lists is accepted", pinning)
+		for range 2 {
+			if err := checkNextHop("gamma@example.org"); err == nil {
+				t.Errorf("pinning %s: an address that one pinger lists is accepted", pinning)
+			}
+			updateKeyring() // that hasn't changed at the next import
 		}
 		// A running remailer notices when that changes, although the merged
 		// keyring stays the same.

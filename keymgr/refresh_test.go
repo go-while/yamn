@@ -53,6 +53,20 @@ func TestReimportDropsRemovedKeys(t *testing.T) {
 	if _, err := p.Get("beta@example.org"); err == nil {
 		t.Error("beta's address is still in the keyring after re-import")
 	}
+	// But it stays a known next hop for two days, also if it's still missing at
+	// the next import.
+	p.left[b.addr] = now.Add(-47 * time.Hour)
+	for _, want := range []bool{true, false} {
+		if err := p.ImportPubring(); err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Known(b.addr); got != want {
+			t.Errorf("known = %t since %s, want %t", got, p.left[b.addr], want)
+		}
+		if since, ok := p.left[b.addr]; ok {
+			p.left[b.addr] = since.Add(-2 * time.Hour)
+		}
+	}
 	// The new keys need their stats again.
 	if !p.StatRefresh() {
 		t.Fatal("stats not read again after the keyring changed")

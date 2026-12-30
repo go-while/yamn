@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/dchest/blake2s"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -45,14 +46,15 @@ type Pubring struct {
 	statsFile      string // mlist type file
 	useExpired     bool   // Consider exired keys (for Echolot)
 	pub            map[string]Remailer
-	xref           map[string]string // A cross-reference of shortnames to addresses
-	known          map[string]bool   // Every address listed, expired and held included (see Known)
-	stats          bool              // Have current reliability stats been imported?
-	advertised     string            // The keyid a local server is currently advertising
-	keysImported   time.Time         // Timestamp on most recently read pubring.mix file
-	statsImported  time.Time         // Timestamp on most recently read mlist2.txt file
-	statsGenerated time.Time         // Generated timestamp on mlist2.txt file
-	pinFile        string            // Key pins (see pins.go); "" for none
+	xref           map[string]string    // A cross-reference of shortnames to addresses
+	known          map[string]bool      // Every address listed, expired and held included (see Known)
+	left           map[string]time.Time // Addresses that aren't listed any more, and since when
+	stats          bool                 // Have current reliability stats been imported?
+	advertised     string               // The keyid a local server is currently advertising
+	keysImported   time.Time            // Timestamp on most recently read pubring.mix file
+	statsImported  time.Time            // Timestamp on most recently read mlist2.txt file
+	statsGenerated time.Time            // Generated timestamp on mlist2.txt file
+	pinFile        string               // Key pins (see pins.go); "" for none
 	pinMode        PinMode
 	held           map[string]string  // Remailers held by pinning, by name and address: why
 	pinEvents      []PinEvent         // What pinning reported at the last import
@@ -205,13 +207,20 @@ func (p Pubring) Imported() bool {
 // Known reports whether addr is listed in the public keyring, even if its
 // key has expired or is held by key pinning.  With several pingers it's
 // enough if a quorum of them lists the address: after a key change they may
-// not agree on the key for a while, and then the merged keyring has none.
+// not agree on the key for a while, and then the merged keyring has none.  One
+// that has just left the keyring still counts, for packets on their way: it can
+// be back soon, and keeps its old key for some days.
 func (p Pubring) Known(addr string) bool {
 	if _, ok := p.pub[addr]; ok {
 		return true
 	}
-	return p.known[addr]
+	since, ok := p.left[addr]
+	return p.known[addr] || ok && time.Since(since) < leftDuration
 }
+
+// leftDuration is how long an address counts as known after the last import that
+// had it.
+const leftDuration = 48 * time.Hour
 
 // Get returns a remailer's public info when requested by name or address
 func (p Pubring) Get(ref string) (r Remailer, err error) {
@@ -562,6 +571,15 @@ func (p *Pubring) ImportPubring() (err error) {
 	old := p.pub
 	p.pub = make(map[string]Remailer)
 	p.xref = make(map[string]string)
+	if p.left == nil {
+		p.left = make(map[string]time.Time)
+	}
+	for addr, ok := range p.known {
+		if ok { // not if too few pingers listed it
+			p.left[addr] = now
+		}
+	}
+	maps.DeleteFunc(p.left, func(addr string, since time.Time) bool { return known[addr] || now.Sub(since) >= leftDuration })
 	p.known = known
 	for _, rem := range rems {
 		// The stats are kept in the keys.  The last ones stay in use until

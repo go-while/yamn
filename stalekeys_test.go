@@ -9,9 +9,8 @@ import (
 	"time"
 )
 
-// TestReimportRemovedNextHop checks that a remailer whose key left
-// pubring.mix is no longer accepted as a next hop once the running remailer
-// reads the keyring again.
+// TestReimportRemovedNextHop checks that a remailer whose key has just left
+// pubring.mix is still accepted as a next hop, for packets on their way.
 func TestReimportRemovedNextHop(t *testing.T) {
 	middle, exit := setupRoundTrip(t)
 	if err := checkNextHop(middle.address); err != nil {
@@ -34,8 +33,8 @@ func TestReimportRemovedNextHop(t *testing.T) {
 	if err := Pubring.ImportPubring(); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkNextHop(middle.address); err == nil {
-		t.Errorf("%s left pubring.mix but is still a valid next hop", middle.address)
+	if err := checkNextHop(middle.address); err != nil {
+		t.Error(err)
 	}
 	if err := checkNextHop(exit.address); err != nil {
 		t.Error(err)
