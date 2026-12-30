@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -470,7 +471,7 @@ func (p *Pubring) ImportPubring() (err error) {
 	var rems []Remailer
 	for _, r := range all {
 		known[r.Address] = true
-		if _, untilNextMidnight := midnights(r.until); !p.useExpired && now.After(untilNextMidnight) {
+		if p.expired(r) {
 			stderrWarn(
 				"Key expired: Name=%s, Key=%s, Date=%s",
 				r.name,
@@ -490,20 +491,23 @@ func (p *Pubring) ImportPubring() (err error) {
 	// MergePingers decides ambiguous names and addresses by the pingers'
 	// votes; within one keyring only the pins can tell.
 	rems = dropAmbiguous(rems, pins, stderrWarn)
+	seen := newSightings(1)
+	if p.sources == nil {
+		seen.add(rems, stat.ModTime())
+	} else {
+		seen = newSightings(p.quorum)
+		for _, src := range p.sources() {
+			entries, err := readPubring(bytes.NewReader(src.Pubring), now, true, func(string, ...any) {})
+			if err != nil {
+				continue
+			}
+			all = append(all, entries...)
+			seen.add(slices.DeleteFunc(entries, p.expired), src.Fetched)
+		}
+	}
 	p.held, p.pinEvents = nil, nil
 	if pins != nil {
-		seen := newSightings(1)
-		if p.sources == nil {
-			seen.add(rems, stat.ModTime())
-		} else {
-			seen = newSightings(p.quorum)
-			for _, src := range p.sources() {
-				entries, err := readPubring(bytes.NewReader(src.Pubring), now, p.useExpired, func(string, ...any) {})
-				if err == nil {
-					seen.add(entries, src.Fetched)
-				}
-			}
-		}
+		pins.noteRefused(all, now)
 		rems, p.held, p.pinEvents = pins.check(rems, p.pinMode, now, seen)
 		if err := pins.Save(); err != nil {
 			p.pinEvents = append(p.pinEvents, PinEvent{Warn: true, Msg: fmt.Sprintf("Saving key pins: %s", err)})

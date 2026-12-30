@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -13,6 +15,7 @@ type pinImport struct {
 	t                   *testing.T
 	pubFile, pinFile    string
 	alpha, forged, beta testKey
+	events              []PinEvent // of the last import
 }
 
 func newPinImport(t *testing.T) *pinImport {
@@ -39,6 +42,7 @@ func (pi *pinImport) load(keys ...testKey) string {
 	if err := p.ImportPubring(); err != nil {
 		pi.t.Fatal(err)
 	}
+	pi.events = p.PinEvents()
 	r, err := p.Get("alpha")
 	if err != nil {
 		return ""
@@ -81,6 +85,9 @@ func (pi *pinImport) pins(age time.Duration, f func(*PinStore) error) error {
 	}
 	for _, p := range s.Pins {
 		p.LastSeen = p.LastSeen.Add(-age)
+		if !p.NewSince.IsZero() {
+			p.NewSince = p.NewSince.Add(-age)
+		}
 	}
 	for _, h := range s.Held {
 		h.Since, h.LastSighting, h.LastSeen = h.Since.Add(-age), h.LastSighting.Add(-age), h.LastSeen.Add(-age)
@@ -195,15 +202,85 @@ func TestPinAcceptTwoMoves(t *testing.T) {
 	}
 }
 
-// TestPinExpiryRaised checks that a pin whose key was first listed with too
-// early an end is corrected: any new key would count as a rotation.
-func TestPinExpiryRaised(t *testing.T) {
+// later moves the times in the pin file back by age.
+func (pi *pinImport) later(age time.Duration) {
+	pi.t.Helper()
+	if err := pi.pins(age, func(*PinStore) error { return nil }); err != nil {
+		pi.t.Fatal(err)
+	}
+}
+
+// TestPinExpiryDate checks what a wrong expiry date for the pinned key does: a
+// late one that is listed only once doesn't change the pin, nor does an early
+// one that stays, and an early one that was pinned first is replaced after a
+// day.
+func TestPinExpiryDate(t *testing.T) {
+	day := func(d int) string { return time.Now().UTC().AddDate(0, 0, d).Format(date_format) }
+	// The next key of a remailer whose key ends tomorrow is used at once, also
+	// after a keyring gave a date far ahead.
 	pi := newPinImport(t)
-	short := pi.alpha
-	short.to = time.Now().UTC().AddDate(0, 0, 1).Format(date_format)
-	pi.load(short)
+	ends, wrong, next := pi.alpha, pi.alpha, pi.alpha
+	ends.to = day(1)
+	wrong.to = "2099-01-01"
+	next.seed, next.from = 49, day(0)
+	pi.load(ends)
+	pi.load(wrong)
+	pi.load(ends)
+	if got := pi.load(next); got != uses(next) {
+		t.Errorf("after a wrong late date %q is used, want the next key", got)
+	}
+
+	// With too early a date any new key would pass as a rotation.
+	pi = newPinImport(t)
+	pi.load(ends)
+	pi.load(pi.alpha)
+	pi.later(25 * time.Hour)
 	pi.load(pi.alpha)
 	if got := pi.load(pi.forged); got != "" {
 		t.Errorf("an unexpected key is used at once: %s", got)
+	}
+	pi = newPinImport(t)
+	early := pi.alpha
+	early.to = day(1)
+	pi.load(pi.alpha)
+	for range 2 {
+		pi.load(early)
+		if !slices.ContainsFunc(pi.events, func(e PinEvent) bool { return e.Warn && strings.Contains(e.Msg, early.to) }) {
+			t.Errorf("no warning about another expiry date: %v", pi.events)
+		}
+		pi.later(25 * time.Hour)
+	}
+	if got := pi.load(pi.forged); got != "" {
+		t.Errorf("an unexpected key is used at once after a wrong early date: %s", got)
+	}
+}
+
+// TestPinRefusedPublished checks that a refusal lasts as long as the change
+// is published, also while the pinned entry hides it.
+func TestPinRefusedPublished(t *testing.T) {
+	pi := newPinImport(t)
+	impostor := pi.alpha
+	impostor.addr, impostor.seed = "alpha@evil.example", 50
+	pi.load(pi.alpha)
+	pi.load(impostor)
+	err := pi.pins(0, func(s *PinStore) error {
+		_, err := s.Reject(impostor.keyid())
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		pi.later(20 * 24 * time.Hour)
+		if got := pi.load(pi.alpha, impostor); got != uses(pi.alpha) {
+			t.Fatalf("%q is used, want the pinned remailer", got)
+		}
+	}
+	// Then the real one is gone for more than a day.
+	for range 3 {
+		if got := pi.load(impostor); got != "" {
+			t.Fatalf("the refused remailer %q is used", got)
+		}
+		pi.later(25 * time.Hour)
 	}
 }

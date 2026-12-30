@@ -69,6 +69,11 @@ type Pin struct {
 	Expires   string    `json:"expires"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"` // when the keyring last listed this key
+
+	// A later expiry date that the keyring gives for this key, and since
+	// when (see expiresListed).
+	NewExpires string    `json:"new_expires,omitempty"`
+	NewSince   time.Time `json:"new_since,omitzero"`
 }
 
 // HeldChange is a keyring entry that differs from the pins in a way a key
@@ -286,6 +291,16 @@ func (s *PinStore) refused(r Remailer) bool {
 	return h != nil && h.Rejected
 }
 
+// noteRefused notes which refused changes are still published: rems are the
+// entries as read, also those that the pins or the votes leave out.
+func (s *PinStore) noteRefused(rems []Remailer, now time.Time) {
+	for _, r := range rems {
+		if s.refused(r) {
+			s.Held[r.changeID()].LastSeen = now
+		}
+	}
+}
+
 // dropHeld forgets the held changes for addr, apart from refused ones.
 func (s *PinStore) dropHeld(addr string) {
 	for id, h := range s.Held {
@@ -351,6 +366,24 @@ func roundDuration(d time.Duration) string {
 	return fmt.Sprintf("%d hours", int(d.Hours()))
 }
 
+// expiresListed notes the expiry date that the keyring gives for the pinned
+// key, and reports whether it isn't the pinned one.  A remailer doesn't change
+// the date, but it isn't part of what a key ID stands for either, so a pinger
+// can be wrong.  An early date would let any new key pass as a normal rotation,
+// so it never counts.  A late one would hold the next key, so it only counts
+// once it has been listed for as long as a change is held.
+func (p *Pin) expiresListed(expires string, now time.Time) (other bool) {
+	switch {
+	case expires <= p.Expires: // year first
+		p.NewExpires, p.NewSince = "", time.Time{}
+	case expires != p.NewExpires:
+		p.NewExpires, p.NewSince = expires, now
+	case now.Sub(p.NewSince) >= pinQuarantine:
+		p.Expires, p.NewExpires, p.NewSince = expires, "", time.Time{}
+	}
+	return expires != p.Expires
+}
+
 // valid reports whether the pinned key hasn't expired at now.
 func (p *Pin) valid(now time.Time) bool {
 	expires, err := time.Parse(date_format, p.Expires)
@@ -411,9 +444,6 @@ func (s *PinStore) check(rems []Remailer, mode PinMode, now time.Time, seen sigh
 			order = append(order, r.Address)
 		}
 		byAddr[r.Address] = append(byAddr[r.Address], r)
-		if s.refused(r) {
-			s.Held[r.changeID()].LastSeen = now
-		}
 	}
 	listed := func(addr, name, keyid string) (Remailer, bool) {
 		for _, r := range byAddr[addr] {
@@ -463,9 +493,11 @@ func (s *PinStore) check(rems []Remailer, mode PinMode, now time.Time, seen sigh
 			continue
 		case pin != nil && pin.Name == r.name && owner == nil:
 			if pin.Keyid == keyid {
-				// The first date may have been too early: a wrong one would
-				// leave the rotation window open for as long as the key lives.
-				pin.Expires = max(pin.Expires, h.Expires)
+				if pin.expiresListed(h.Expires, now) {
+					note(true, "%s: its key %s is listed with the expiry date %s instead of %s. "+
+						"A remailer doesn't change that date, so a pinger gives a wrong one.",
+						r.name, keyid, h.Expires, pin.Expires)
+				}
 				use = append(use, r)
 				continue
 			}

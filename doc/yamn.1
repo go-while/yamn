@@ -590,6 +590,9 @@ the remembered key, until that expires or, for a new key, until it is a normal
 rotation.  Another name or address isn't accepted either while
 .B urls.key_quorum
 of them list the remembered name at the remembered address, whatever the key.
+yamn warns if the keyring gives another expiry date for the remembered key, as a
+remailer doesn't change it.  An earlier one, which would let any new key pass
+as a normal rotation, never counts, and a later one only after 24 hours.
 .B "yamn --pin-accept"
 accepts a change at once,
 .B "--pin-reject"
