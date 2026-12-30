@@ -45,7 +45,7 @@ take such chains too, not the message's
 .TP
 .B "--debug"
 Print the configuration in use, with all defaults filled in, and exit.
-The SMTP password is shown as (hidden).
+The passwords for SMTP and news are shown as (hidden).
 .TP
 .B "--dir=\fIdirectory"
 Base directory for yamn's files: the relative paths of the
@@ -512,6 +512,17 @@ domain is refused.  This refusal is part of SMTP delivery: with
 or
 .BR mail.outfile ,
 the recipients are handed on as before, without it.
+.PP
+.B mail.tor_socks
+is for .onion hosts only.  Mail to other hosts, a client's to its first
+remailer included, doesn't go through Tor, and neither do downloads of the
+keyring and stats, unless the environment variables
+.B HTTPS_PROXY
+and, for http URLs,
+.B HTTP_PROXY
+are set, to
+.I socks5h://127.0.0.1:9050
+for example.
 .SS Several pingers
 By default the keyring and statistics come from a single pinger
 .RB ( urls.pubring
@@ -697,6 +708,9 @@ for
 the current keyring is kept.  A single pinger
 .RB ( urls.pubring )
 keeps its file in use, as there is nothing to replace it with.
+.PP
+A signature shows that a pinger made a file, not that it gives everyone the
+same one: a pinger can serve one address other files than the rest of the world.
 .PP
 .B "urls.require_signatures: true"
 refuses to start unless every pinger has keys.  Without it, pingers with

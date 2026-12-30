@@ -785,9 +785,9 @@ func (m *encMessage) encryptBody(key, iv []byte) {
 }
 
 // encryptAll encrypts each Header Slot in the message using a predetermined
-// AES Key and partial (12 byte) IV, plus a 4 byte sequence number base on the
+// AES Key and partial (12 byte) IV, plus a 4 byte sequence number based on the
 // Slot number.  Finally, the body is encrypted using the same key and partial
-// IV (with the next sequenced number).
+// IV (with the next sequence number).
 func (m *encMessage) encryptAll(hop int) {
 	// The same key is used for all these encrypt operations
 	key := m.getKey(hop)
@@ -795,8 +795,8 @@ func (m *encMessage) encryptAll(hop int) {
 	/*
 		* This should run before headers are shifted down *
 		For maxChainLength = 10:-
-		IVs 0-8 are used to encrypt headers
-		IV 9 is used to encrypt the payload
+		IVs 0-9 are used to encrypt headers
+		IV 10 is used to encrypt the payload
 	*/
 	for slot := 0; slot < maxChainLength; slot++ {
 		sbyte := slot * headerBytes

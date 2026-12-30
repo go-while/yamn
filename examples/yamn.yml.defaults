@@ -5,12 +5,13 @@
 #
 # yamn looks for its config file in this order and uses the first it finds:
 #   1. --config <file>
-#   2. $YAMNCFG
-#   3. <--dir>/yamn.yml (only if --dir is given)
-#   4. ~/yamn.yml
-#   5. /etc/yamn.yml
+#   2. OmniMix's yamn.cfg next to the program (only without --dir)
+#   3. $YAMNCFG
+#   4. <--dir>/yamn.yml (only if --dir is given)
+#   5. ~/yamn.yml
+#   6. /etc/yamn.yml
 # It never reads a yamn.yml from the current directory (pass --config ./yamn.yml).
-# A file given with 1 or 2 must exist. Unknown options are reported as
+# A file given with 1 or 3 must exist. Unknown options are reported as
 # warnings and ignored.
 #
 # The test TestExampleDefaults keeps this file in sync with the built-in

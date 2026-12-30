@@ -59,6 +59,8 @@ yamn --mail --send --keep-from --keep-reply-to msg.txt
 Encrypt on one machine, send from another
 yamn --mail --stdout msg.txt > out.mbox      (first machine)
 yamn --import --send < out.mbox              (second machine)
+Do the second step within a day or two: remailers can tell old packets from
+the others, and refuse them after about two weeks.
 
 Perform remailer functions
 yamn --remailer
@@ -88,5 +90,5 @@ This fork (github.com/go-while/yamn) is based on crooks/yamn.  Its
 versions are the upstream release plus +gwN, the fork's N-th release on
 top of it: 0.2.7+gw1 is the first one based on 0.2.7.  yamn --version, a
 remailer's published key and its remailer-conf reply show the full
-version.  Encrypted mails only carry the upstream version (yamn-0.2.7),
-so mails sent with this fork look the same as mails sent with upstream.
+version.  Encrypted mails only carry the upstream version (yamn-0.2.7), so
+they don't tell which of the two made them.

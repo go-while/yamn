@@ -1,6 +1,3 @@
-// aesgcm provides authenticated symmetric encryption using AES-GCM. It
-// generates random nonces for each message, and prepends the nonce to
-// the ciphertext.
 package main
 
 import (
