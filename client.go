@@ -171,7 +171,9 @@ func hasRecipient(h mail.Header) bool {
 // ones, maybe the sender's own.  In news they are public, and an answer isn't
 // shown in its thread without them, so a message with Newsgroups keeps them.
 // Headers with a CR or NUL in them are always removed, as an exit refuses the
-// message.
+// message.  Of To, Cc and Bcc only the addresses are kept, as the names are from
+// the sender's address book, and of Mime-Version only the version: some mail
+// programs name themselves and their build in a comment there.
 func stripClientHeaders(h mail.Header, keep ...string) (removed []string) {
 	for k := badHeader(h); k != ""; k = badHeader(h) {
 		delete(h, k)
@@ -197,8 +199,49 @@ func stripClientHeaders(h mail.Header, keep ...string) (removed []string) {
 			removed = append(removed, k)
 		}
 	}
+	for _, k := range []string{"To", "Cc", "Bcc"} {
+		if !namesPeople(h[k]) {
+			continue
+		}
+		what := "names in " + k
+		if addys := headToAddy(h, k); len(addys) > 0 {
+			h[k] = []string{strings.Join(addys, ", ")}
+		} else {
+			// An empty group, or a list that nobody can read
+			what = k + " (no usable address)"
+			if delete(h, k); k == "To" {
+				h[k] = []string{noRecipients}
+			}
+		}
+		removed = append(removed, what)
+	}
+	if v := h["Mime-Version"]; v != nil && !slices.Equal(v, []string{"1.0"}) {
+		h["Mime-Version"] = []string{"1.0"}
+		removed = append(removed, "comment in Mime-Version")
+	}
 	slices.Sort(removed)
 	return
+}
+
+// noRecipients is what mail programs write in To if all are in Bcc.
+const noRecipients = "undisclosed-recipients:;"
+
+// namesPeople reports whether an address header has more in it than addresses:
+// names, comments or names of groups.
+func namesPeople(values []string) bool {
+	for _, v := range values {
+		if v = strings.TrimSpace(v); v == "" || strings.EqualFold(v, noRecipients) {
+			continue
+		}
+		list, err := mail.ParseAddressList(v)
+		if err != nil || strings.ContainsAny(v, "\"(:") {
+			return true
+		}
+		if slices.ContainsFunc(list, func(a *mail.Address) bool { return a.Name != "" }) {
+			return true
+		}
+	}
+	return false
 }
 
 // mixprep fetches the plaintext and prepares it for mix encoding

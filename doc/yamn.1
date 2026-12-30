@@ -74,9 +74,14 @@ removes headers that could identify you before encrypting the message: anything
 an exit wouldn't pass on anyway, plus Date, Message-ID, From, Reply-To,
 In-Reply-To and References (these two not in news), Content-* headers other
 than Content-Type, Content-Transfer-Encoding and Content-Disposition, and
-headers with a CR or NUL in them (an exit refuses those).  It
+headers with a CR or NUL in them (an exit refuses those).  Of To, Cc and Bcc
+it keeps the addresses without the names, which are from your address book,
+and of MIME-Version only the version, as some mail programs name themselves
+there.  It
 reports what it removed.  The exit writes its own From, so the message is
-still delivered with one.
+still delivered with one.  The text can identify you, too: a signature, quoted
+lines, or the way a mail program separates the parts of a message with
+attachments.
 .TP
 .B "--keep-from"
 In client mode, send the message's From header.  Most exits keep only the

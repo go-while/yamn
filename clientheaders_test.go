@@ -12,7 +12,7 @@ import (
 
 const identifyingMessage = "From: John Smith <john@real.invalid>\n" +
 	"Reply-To: john@real.invalid\n" +
-	"To: alice@example.invalid\n" +
+	"To: \"Alice, from the club\" <alice@example.invalid>\n" +
 	"Bcc: bob@example.invalid\n" +
 	"Subject: hello\n" +
 	"Date: Tue, 20 Oct 2026 14:00:00 +0200\n" +
@@ -23,6 +23,7 @@ const identifyingMessage = "From: John Smith <john@real.invalid>\n" +
 	"References: <1@johns-laptop.real.invalid> <your-copy@list.invalid>\n" +
 	"Content-Type: text/plain\n" +
 	"Content-Language: de-DE\n" +
+	"MIME-Version: 1.0 (Mac OS X Mail 16.0 \\(3826.1\\))\n" +
 	"\nThe body.\n"
 
 func TestStripClientHeaders(t *testing.T) {
@@ -32,7 +33,8 @@ func TestStripClientHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	removed := stripClientHeaders(msg.Header)
-	wantRemoved := []string{"Content-Language", "Date", "From", "In-Reply-To", "Message-Id", "References", "Reply-To", "User-Agent", "X-Mailer"}
+	wantRemoved := []string{"Content-Language", "Date", "From", "In-Reply-To", "Message-Id", "References", "Reply-To", "User-Agent", "X-Mailer",
+		"comment in Mime-Version", "names in To"}
 	if !slices.Equal(removed, wantRemoved) {
 		t.Errorf("Removed: got %q, want %q", removed, wantRemoved)
 	}
@@ -41,9 +43,32 @@ func TestStripClientHeaders(t *testing.T) {
 		kept = append(kept, k)
 	}
 	slices.Sort(kept)
-	wantKept := []string{"Bcc", "Content-Type", "Subject", "To"}
+	wantKept := []string{"Bcc", "Content-Type", "Mime-Version", "Subject", "To"}
 	if !slices.Equal(kept, wantKept) {
 		t.Errorf("Kept: got %q, want %q", kept, wantKept)
+	}
+}
+
+// TestStripClientHeadersUnusable checks that names don't stay in a header that
+// has no address to send to.
+func TestStripClientHeadersUnusable(t *testing.T) {
+	setupTestConfig(t)
+	const no = " (no usable address)"
+	for _, tt := range []struct {
+		h, value, want string
+		removed        []string
+	}{
+		{"To", "My committee:;", noRecipients, []string{"To" + no}},
+		{"To", "Smith, John <a@example.invalid>", noRecipients, []string{"To" + no}},
+		{"Cc", "John Smith a@example.invalid", "", []string{"Cc" + no}},
+		{"Bcc", "John Smith <a@[192.0.2.1]>", "", []string{"Bcc" + no}},
+		{"To", "Undisclosed-Recipients:;", "Undisclosed-Recipients:;", nil},
+		{"Cc", "", "", nil},
+	} {
+		h := mail.Header{tt.h: {tt.value}, "Subject": {"x"}}
+		if removed := stripClientHeaders(h); !slices.Equal(removed, tt.removed) || h.Get(tt.h) != tt.want {
+			t.Errorf("%s: %s became %q, removed %q, want %q and %q", tt.h, tt.value, h.Get(tt.h), removed, tt.want, tt.removed)
+		}
 	}
 }
 
@@ -127,8 +152,10 @@ func TestMixprepStripsHeaders(t *testing.T) {
 		t.Errorf("The sender's name or address reached the exit:\n%s", delivered)
 	}
 	for h, want := range map[string]string{
-		"Bcc":     "bob@example.invalid",
-		"Subject": "hello",
+		"To":           "alice@example.invalid",
+		"Bcc":          "bob@example.invalid",
+		"Subject":      "hello",
+		"Mime-Version": "1.0",
 	} {
 		if got := msg.Header.Get(h); got != want {
 			t.Errorf("%s: got %q, want %q", h, got, want)
