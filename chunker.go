@@ -12,6 +12,7 @@ import (
 
 	"github.com/Masterminds/log-go"
 	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/opt"
 )
 
 // Chunk holds variables that apply globally to all chunked message content.
@@ -77,6 +78,8 @@ func (chunk *Chunk) Insert(messageid []byte, items []string) error {
 	if old, err := chunk.db.Get(messageid, nil); err == nil {
 		stamp, _ = chunkItems(old)
 	}
+	// Synced like the packet ID, or the chunk would be lost after a power
+	// failure: its packet can't be processed again.
 	return chunk.db.Put(
 		messageid,
 		[]byte(fmt.Sprintf(
@@ -84,7 +87,7 @@ func (chunk *Chunk) Insert(messageid []byte, items []string) error {
 			stamp,
 			strings.Join(items, ","),
 		)),
-		nil,
+		&opt.WriteOptions{Sync: true},
 	)
 }
 

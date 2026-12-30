@@ -2,8 +2,10 @@ package idlog
 
 import (
 	"errors"
-	"github.com/syndtr/goleveldb/leveldb"
 	"time"
+
+	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/opt"
 )
 
 type IDLog struct {
@@ -48,10 +50,15 @@ func (i *IDLog) Unique(key []byte) (unique bool, err error) {
 	return false, err
 }
 
+// synced has a write reach the disk before it returns.  A packet's effect, a
+// file in the pool, is synced too: without its ID the packet could be
+// replayed after a power failure.
+var synced = &opt.WriteOptions{Sync: true}
+
 // Forget deletes key, so a packet that couldn't be processed because of a
 // local error can be processed again.
 func (i *IDLog) Forget(key []byte) error {
-	return i.db.Delete(key, nil)
+	return i.db.Delete(key, synced)
 }
 
 // put stores key with an expiry date one validity period from now.
@@ -60,7 +67,7 @@ func (i *IDLog) put(key []byte) error {
 	if err != nil {
 		return err
 	}
-	return i.db.Put(key, insertTimestamp, nil)
+	return i.db.Put(key, insertTimestamp, synced)
 }
 
 // Expire deletes expired entries.  An entry whose expiry date can't be

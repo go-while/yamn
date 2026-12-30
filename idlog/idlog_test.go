@@ -4,6 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/syndtr/goleveldb/leveldb"
+	"github.com/syndtr/goleveldb/leveldb/storage"
 )
 
 func newTestIDLog(t *testing.T) (*IDLog, string) {
@@ -150,5 +153,54 @@ func TestUniqueWriteError(t *testing.T) {
 	}
 	if err := i.Forget([]byte("packet-1")); err == nil {
 		t.Error("Forget: no error")
+	}
+}
+
+// syncCounter is a storage that counts how often a database log is synced.
+type syncCounter struct {
+	storage.Storage
+	syncs int
+}
+
+type countedWriter struct {
+	storage.Writer
+	counter *syncCounter
+}
+
+func (s *syncCounter) Create(fd storage.FileDesc) (storage.Writer, error) {
+	w, err := s.Storage.Create(fd)
+	if err != nil || fd.Type != storage.TypeJournal {
+		return w, err
+	}
+	return countedWriter{w, s}, nil
+}
+
+func (w countedWriter) Sync() error {
+	w.counter.syncs++
+	return w.Writer.Sync()
+}
+
+// TestUniqueSynced checks that an ID has reached the disk when Unique
+// returns, before the packet has any effect: after a power failure the packet
+// could be replayed otherwise.
+func TestUniqueSynced(t *testing.T) {
+	counter := &syncCounter{Storage: storage.NewMemStorage()}
+	db, err := leveldb.Open(counter, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := &IDLog{db: db, validity: time.Hour}
+	t.Cleanup(i.Close)
+	for n, step := range []func() error{
+		func() error { _, err := i.Unique([]byte("packet-1")); return err },
+		func() error { return i.Forget([]byte("packet-1")) },
+	} {
+		before := counter.syncs
+		if err := step(); err != nil {
+			t.Fatal(err)
+		}
+		if counter.syncs == before {
+			t.Errorf("step %d returned before its write was synced", n+1)
+		}
 	}
 }
