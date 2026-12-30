@@ -208,7 +208,9 @@ func (s *PinStore) Save() error {
 	if err != nil {
 		return err
 	}
-	_, err = tmp.Write(b)
+	if _, err = tmp.Write(b); err == nil {
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}

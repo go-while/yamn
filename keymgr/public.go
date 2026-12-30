@@ -3,6 +3,7 @@ package keymgr
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"github.com/dchest/blake2s"
 	"io"
@@ -461,7 +462,8 @@ func Headers(filename string) (headers []string, err error) {
 	return
 }
 
-// ImportPubring reads a YAMN Pubring.mix file
+// ImportPubring reads a YAMN Pubring.mix file.  One without any key, as a crash
+// can leave, is an error, and the keys in use stay.
 func (p *Pubring) ImportPubring() (err error) {
 	var f *os.File
 	f, err = os.Open(p.pubringFile)
@@ -475,6 +477,9 @@ func (p *Pubring) ImportPubring() (err error) {
 	}
 	now := time.Now()
 	all, err := readPubring(f, now, true, stderrWarn)
+	if err == nil && len(all) == 0 {
+		err = errors.New("no key in it")
+	}
 	if err != nil {
 		return
 	}

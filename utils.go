@@ -191,7 +191,8 @@ func noDowngrade(req *http.Request, via []*http.Request) error {
 }
 
 // writeFileAtomic writes content to a temporary file in filename's directory
-// and renames it over filename, so readers never see a partial file.
+// and renames it over filename, so readers never see a partial file, also after
+// a crash.
 func writeFileAtomic(filename string, content []byte, perm os.FileMode) (err error) {
 	tmp, err := os.CreateTemp(filepath.Dir(filename), filepath.Base(filename)+".tmp*")
 	if err != nil {
@@ -202,7 +203,10 @@ func writeFileAtomic(filename string, content []byte, perm os.FileMode) (err err
 			os.Remove(tmp.Name())
 		}
 	}()
-	if _, err = tmp.Write(content); err != nil {
+	if _, err = tmp.Write(content); err == nil {
+		err = tmp.Sync()
+	}
+	if err != nil {
 		tmp.Close()
 		return
 	}

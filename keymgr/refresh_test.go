@@ -63,6 +63,41 @@ func TestReimportDropsRemovedKeys(t *testing.T) {
 	}
 }
 
+// TestImportWithoutKeys checks that a keyring file without any key, as a crash
+// can leave, doesn't replace the keys in use nor count as a keyring: a remailer
+// would delete every packet for another one.
+func TestImportWithoutKeys(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "pubring.mix")
+	write := func(content []byte) {
+		t.Helper()
+		if err := os.WriteFile(file, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(nil)
+	p := NewPubring(file, "x")
+	if err := p.ImportPubring(); err == nil || p.Imported() {
+		t.Errorf("an empty file counts as a keyring: %v", err)
+	}
+	now := time.Now().UTC()
+	write(testPubring(testKey{name: "alpha", addr: "alpha@example.org", seed: 1,
+		from: now.AddDate(0, 0, -1).Format(date_format), to: now.AddDate(0, 0, 10).Format(date_format)}))
+	if err := p.ImportPubring(); err != nil {
+		t.Fatal(err)
+	}
+	write([]byte("<html>gone</html>\n"))
+	touch(t, file)
+	if err := p.ImportPubring(); err == nil {
+		t.Error("no error for a file without keys")
+	}
+	if _, err := p.Get("alpha"); err != nil || !p.Known("alpha@example.org") {
+		t.Errorf("the keys in use are gone: %v", err)
+	}
+	if !p.KeyRefresh() {
+		t.Error("the file isn't read again later")
+	}
+}
+
 // TestKeyRefreshMissingFile checks that a missing pubring.mix means there's
 // nothing to refresh, instead of a panic in the daemon's hourly run.
 func TestKeyRefreshMissingFile(t *testing.T) {
