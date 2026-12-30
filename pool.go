@@ -133,13 +133,19 @@ var slowTry = 20 * time.Second // tests shorten it
 
 // putOff renames the pool file after a failed delivery that took so long.
 func putOff(filename string, took time.Duration) {
-	failures, random := splitPoolName(filename)
+	failures, _ := splitPoolName(filename)
 	mark := ""
 	if isSlow(filename) || took > slowTry {
 		mark = "s"
 	}
+	retryAs(filename, min(failures+1, maxFailures), mark)
+}
+
+// retryAs makes a pool file a retry, from now on, with that many failures.
+func retryAs(filename string, failures int, mark string) {
+	_, random := splitPoolName(filename)
 	old := path.Join(cfg.Files.Pooldir, filename)
-	name := path.Join(cfg.Files.Pooldir, fmt.Sprintf("d%d%s-%s", min(failures+1, maxFailures), mark, random))
+	name := path.Join(cfg.Files.Pooldir, fmt.Sprintf("d%d%s-%s", failures, mark, random))
 	now := time.Now()
 	// The time first: with its new name, the file is a retry.
 	err := os.Chtimes(old, now, now)
@@ -493,6 +499,13 @@ func emailPoolFile(filename string) (failed bool) {
 		return false
 	}
 	delFlag, err := mailPoolFile(path.Join(cfg.Files.Pooldir, filename))
+	if errors.Is(err, errNewsLimit) {
+		// Not a failure.  With ever longer waits, an article that has waited for
+		// days would come after all those that are new when the next day begins.
+		log.Debugf("%s: %s", filename, err)
+		retryAs(filename, 1, "")
+		return false
+	}
 	if err != nil {
 		state := "kept for a retry"
 		if delFlag {
