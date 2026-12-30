@@ -114,8 +114,10 @@ func TestRemailerFooFailedSendCounted(t *testing.T) {
 	if fooReplies.allowed("alice@example.invalid") {
 		t.Error("A pooled reply should count as today's reply")
 	}
-	poolOutboundSend()
-	if names, _ := readDir(cfg.Files.Pooldir, "r"); len(names) != 0 {
-		t.Errorf("A reply should be deleted after one failed attempt, %d left", len(names))
+	for _, want := range []int{1, 0} {
+		poolOutboundSend()
+		if names, _ := readDir(cfg.Files.Pooldir, "r"); len(names) != want {
+			t.Errorf("%d replies left, want %d: it gets two tries", len(names), want)
+		}
 	}
 }

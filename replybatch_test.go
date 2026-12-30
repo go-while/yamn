@@ -1,7 +1,12 @@
 package main
 
 import (
+	"context"
 	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -28,9 +33,73 @@ func TestPoolBatchRepliesCapped(t *testing.T) {
 		}
 	}
 	sendPoolBatch()
-	left, _ := readDir(cfg.Files.Pooldir, "r")
+	names, _ := readDir(cfg.Files.Pooldir, "r")
+	left := slices.DeleteFunc(names, func(name string) bool { return strings.HasPrefix(name, againMark) })
 	if n := dials.Load(); n != 8 || len(left) != 3 {
-		t.Errorf("one batch made %d connections and left %d replies, want 8 and 3", n, len(left))
+		t.Errorf("one batch made %d connections and left %d replies untried, want 8 and 3", n, len(left))
+	}
+}
+
+// TestReplySecondTry checks that a reply which a mail server puts off gets one
+// more try a while later, and one that is refused gets none.
+func TestReplySecondTry(t *testing.T) {
+	for _, tt := range []struct {
+		replies []string
+		want    int // connections
+	}{
+		{[]string{"451 4.7.1 greylisted", "250 OK"}, 2},
+		{[]string{"451 4.7.1 greylisted", "451 4.7.1 greylisted", "250 OK"}, 2},
+		{[]string{"550 5.1.1 no such user", "250 OK"}, 1},
+	} {
+		server := setupDeliveryTest(t)
+		if err := writeReplyToPool([]byte("To: pinger@example.invalid\n\nkey\n")); err != nil {
+			t.Fatal(err)
+		}
+		tries := 0
+		for _, reply := range tt.replies {
+			server.mu.Lock()
+			server.rcptReply = map[string]string{"pinger@example.invalid": reply}
+			server.mu.Unlock()
+			sendUnmixed()
+			sendUnmixed() // too early for another try
+			waiting := poolFilesNames(t, cfg.Files.Pooldir, "r")
+			for _, name := range waiting {
+				old := time.Now().Add(-retryWait)
+				if err := os.Chtimes(filepath.Join(cfg.Files.Pooldir, name), old, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server.mu.Lock()
+			tries = len(server.dialed)
+			server.mu.Unlock()
+		}
+		_, _, delivered := server.result()
+		if left := poolFilesNames(t, cfg.Files.Pooldir, "r"); tries != tt.want || len(left) > 0 || delivered != (tt.replies[tt.want-1] == "250 OK") {
+			t.Errorf("%q: %d tries, delivered %t, %q left, want %d tries", tt.replies, tries, delivered, left, tt.want)
+		}
+	}
+}
+
+// TestReplyStop checks that a reply whose try is cut short by a stop stays.
+func TestReplyStop(t *testing.T) {
+	setupMXDelivery(t, nil)
+	oldCtx := stopCtx
+	t.Cleanup(func() { stopCtx = oldCtx })
+	for _, name := range []string{"r2", "r1-2"} {
+		var stop context.CancelFunc
+		stopCtx, stop = context.WithCancel(context.Background())
+		lookupMX = func(string) ([]*net.MX, error) {
+			stop()
+			return []*net.MX{{Host: "mx.example.invalid.", Pref: 10}}, nil
+		}
+		file := filepath.Join(cfg.Files.Pooldir, name)
+		if err := os.WriteFile(file, []byte("To: a@example.invalid\n\nkey\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		sendReplyFile(name)
+		if _, err := os.Stat(file); err != nil {
+			t.Errorf("%s: %s", name, err)
+		}
 	}
 }
 

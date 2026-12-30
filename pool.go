@@ -93,7 +93,7 @@ func sendMix() {
 // replies go at a time: their From can be forged to name mail servers that
 // never answer.
 func sendUnmixed() {
-	replies, _ := readDir(cfg.Files.Pooldir, "r")
+	replies := dueReplies()
 	if len(replies) > maxRepliesPerBatch {
 		replies = replies[:maxRepliesPerBatch]
 	}
@@ -334,7 +334,7 @@ func sendFiles(filenames []string, workers int, start time.Time, limit time.Dura
 // maxRepliesPerBatch per batch, and under a flood of forged requests more
 // would only grow the pool and keep a genuine reply waiting for days.
 func writeReplyToPool(msg []byte) error {
-	if waiting, _ := readDir(cfg.Files.Pooldir, "r"); len(waiting) >= maxPooledReplies {
+	if waiting, _ := splitReplies(); len(waiting) >= maxPooledReplies {
 		return fmt.Errorf("%d replies already wait to be sent", len(waiting))
 	}
 	_, err := writePoolFile("r", msg)
@@ -343,11 +343,64 @@ func writeReplyToPool(msg []byte) error {
 
 const maxPooledReplies = 32
 
+// againMark starts the names of replies that get their second try.
+const againMark = "r1-"
+
+// splitReplies returns the pooled replies that weren't tried yet, and those
+// that wait for their second try.
+func splitReplies() (first, again []string) {
+	names, _ := readDir(cfg.Files.Pooldir, "r")
+	for _, name := range names {
+		if strings.HasPrefix(name, againMark) {
+			again = append(again, name)
+		} else {
+			first = append(first, name)
+		}
+	}
+	return
+}
+
+// dueReplies returns the replies to be sent now: the new ones, and then those
+// whose first try was retryWait ago.
+func dueReplies() []string {
+	due, again := splitReplies()
+	for _, name := range again {
+		info, err := os.Stat(path.Join(cfg.Files.Pooldir, name))
+		if err != nil {
+			continue
+		}
+		if age := time.Since(info.ModTime()); age < 0 || age >= retryWait {
+			due = append(due, name)
+		}
+	}
+	return due
+}
+
+// replyAgain keeps a reply that couldn't be delivered for a second try, as a
+// pinger's mail server may put off all mail from strangers at first.  There is
+// only one: the request's From can be forged.  As many can wait for it as for
+// the first, apart from those, so that a flood of forged requests to servers
+// that don't answer takes no more room from the others.
+func replyAgain(filename string) bool {
+	if _, again := splitReplies(); strings.HasPrefix(filename, againMark) || len(again) >= maxPooledReplies {
+		return false
+	}
+	old, now := path.Join(cfg.Files.Pooldir, filename), time.Now()
+	if err := os.Chtimes(old, now, now); err != nil {
+		return false
+	}
+	return os.Rename(old, path.Join(cfg.Files.Pooldir, againMark+strings.TrimPrefix(filename, "r"))) == nil
+}
+
 // sendReplyFile sends a pooled remailer-* reply to its To address and
-// deletes it.  A reply gets one attempt: the request's From can be forged,
-// so it isn't worth retrying.
+// deletes it, unless it gets another try.
 func sendReplyFile(filename string) {
-	defer poolFinish(filename)
+	kept := false
+	defer func() {
+		if !kept {
+			poolFinish(filename)
+		}
+	}()
 	if unsaved.finished(filename) {
 		return
 	}
@@ -367,7 +420,14 @@ func sendReplyFile(filename string) {
 		return
 	}
 	if err = mailBytes(content, []string{to.Address}); err != nil {
-		log.Infof("Failed to send remailer-* reply %s: %s", filename, logKinds(err))
+		if temporary := !errors.Is(err, errPermanent); temporary && stopping() {
+			kept = true // as it is: this was no try
+			log.Infof("Reply %s waits for the next start: %s", filename, logKinds(err))
+		} else if kept = temporary && replyAgain(filename); kept {
+			log.Infof("Failed to send remailer-* reply %s, trying it once more later: %s", filename, logKinds(err))
+		} else {
+			log.Warnf("Failed to send remailer-* reply %s: %s", filename, logKinds(err))
+		}
 		log.Tracef("Reply %s: %s", filename, err)
 	}
 }

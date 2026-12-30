@@ -263,7 +263,7 @@ pool:
     # Minimum number of messages to consider sending
     min_send: 5
     # Seconds between pool runs in daemon mode (at least 120). Each run also
-    # sends the waiting remailer-* replies (one attempt each, not mixed).
+    # sends the waiting remailer-* replies (at most two tries each, not mixed).
     # Several files are sent at the same time, so that a slow mail server
     # doesn't hold up the others: up to 50 with direct delivery or tor_socks,
     # else 4, and 4 more over 256 kB. As many are tried again at that time, and
