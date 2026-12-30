@@ -430,10 +430,15 @@ func destBlocked(list map[string]bool, addy string) bool {
 // uniqueAddresses returns addresses without duplicates, keeping the first
 // spelling.  Case is ignored, as in the block list, so "Bob@Example.com"
 // and "bob@example.com" get one copy.
-func uniqueAddresses(addresses []string) (u []string) {
+func uniqueAddresses(addresses []string) []string {
+	return uniqueBy(addresses, strings.ToLower)
+}
+
+// uniqueBy returns the first of the addresses with each key.
+func uniqueBy(addresses []string, key func(string) string) (u []string) {
 	seen := make(map[string]bool)
 	for _, v := range addresses {
-		k := strings.ToLower(v)
+		k := key(v)
 		if !seen[k] {
 			seen[k] = true
 			u = append(u, v)
@@ -770,7 +775,8 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 		delFlag = true
 		return
 	}
-	sendTo = allowed
+	// Ten addresses that differ in the +tag only are one inbox.
+	sendTo = uniqueBy(allowed, mailboxOf)
 	// Limit the fan-out of a single anonymous message.
 	if limit := cfg.Mail.MaxRecipients; limit > 0 && len(sendTo) > limit {
 		err = safeErrorf("%s: %d recipients exceed max_recipients of %d", filename, len(sendTo), limit)
@@ -780,7 +786,11 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	// Skip the recipients an earlier run already finished.
 	date, alreadyDone, _ := parseInternalHeader(content)
 	alreadyDone = append(alreadyDone, unsaved.get(filepath.Base(filename)).done...)
-	todo := withoutAddresses(sendTo, alreadyDone)
+	todo := sendTo
+	for _, a := range alreadyDone {
+		// By mailbox, as the block list can leave another +tag of it now.
+		todo = slices.DeleteFunc(todo, func(b string) bool { return mailboxOf(a) == mailboxOf(b) })
+	}
 	if len(todo) == 0 {
 		log.Infof("%s: every recipient was done with by an earlier run", filename)
 		return

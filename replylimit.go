@@ -155,21 +155,27 @@ func (l *replyLimiter) open(mailbox string, first, n int) int {
 	return min(free, n)
 }
 
-// mailboxSlot returns the hash of the first of addr's mailbox slots not used
-// today, and false when all that are open by now are.  The mailbox is the address
-// with the +tag of its local part removed and any .onion subdomain folded to
-// its base .onion host; the NUL bytes keep slot strings apart from addresses
-// (validRecipient refuses NUL).  The caller holds l.mu.
-func (l *replyLimiter) mailboxSlot(addr string) (uint64, bool) {
+// mailboxOf returns addr in lower case, without the +tag of its local part and
+// with any .onion subdomain folded to its base .onion host.
+func mailboxOf(addr string) string {
+	addr = strings.ToLower(addr)
 	at := strings.LastIndexByte(addr, '@')
-	local, domain := addr[:max(at, 0)], strings.ToLower(addr[at+1:])
-	if plus := strings.IndexByte(local, '+'); plus >= 0 {
-		local = local[:plus]
+	local, domain := addr[:max(at, 0)], addr[at+1:]
+	if base, _, _ := strings.Cut(local, "+"); base != "" {
+		local = base // but +441234@example.org is no tag
 	}
 	if base, ok := onionBase(domain); ok {
 		domain = base
 	}
-	mailbox := local + "@" + domain
+	return local + "@" + domain
+}
+
+// mailboxSlot returns the hash of the first slot of addr's mailbox (mailboxOf)
+// not used today, and false when all that are open by now are.  The NUL bytes
+// keep slot strings apart from addresses (validRecipient refuses NUL).  The
+// caller holds l.mu.
+func (l *replyLimiter) mailboxSlot(addr string) (uint64, bool) {
+	mailbox := mailboxOf(addr)
 	for i := range l.open(mailbox, firstPerMailbox, maxPerMailbox) {
 		h := l.hash(fmt.Sprintf("\x00%s\x00%d", mailbox, i))
 		if _, used := l.sent[h]; !used {

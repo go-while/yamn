@@ -495,8 +495,10 @@ them.  With several pingers, see below.
 An exit delivers a message to at most
 .B mail.max_recipients
 addresses (default 10; 0 means no limit), counting To, Cc and Bcc after the
-destination block list.  A message with more recipients is not delivered, so
-one anonymous message can't be fanned out to hundreds of addresses.  The limit
+destination block list, and addresses that differ only in a +tag or in the
+subdomain of an .onion host once: they are one mailbox, which gets one copy.
+A message with more recipients is not delivered, so one anonymous message can't be
+fanned out to hundreds of addresses.  The limit
 is announced in the
 .B remailer-conf
 reply.  Neither is one with more than 64 kB of headers.

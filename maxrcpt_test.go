@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // recipients returns n distinct addresses.
@@ -26,7 +27,7 @@ func TestMailPoolFileMaxRecipients(t *testing.T) {
 	cfg.Mail.SMTPRelay = "localhost"
 	cfg.Files.Pooldir = t.TempDir()
 	cfg.Files.DestBlock = filepath.Join(t.TempDir(), "dest.blk")
-	if err := os.WriteFile(cfg.Files.DestBlock, []byte("blocked@example.invalid\n"), 0600); err != nil {
+	if err := os.WriteFile(cfg.Files.DestBlock, []byte("blocked@example.invalid\nc+no@example.invalid\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Mail.MaxRecipients != 10 {
@@ -42,6 +43,9 @@ func TestMailPoolFileMaxRecipients(t *testing.T) {
 		{"over the limit", 10, "To: " + recipients(8) + "\nCc: x@example.invalid\nBcc: y@example.invalid, z@example.invalid\n", 0},
 		{"blocked ones don't count", 10, "To: " + recipients(10) + ", blocked@example.invalid\n", 10},
 		{"duplicates don't count", 10, "To: " + recipients(10) + "\nCc: r0@example.invalid\n", 10},
+		{"tags of one mailbox", 10, "To: a+1@example.invalid, A+2@example.invalid, a@example.invalid, b+1@example.invalid\n", 2},
+		{"no tags", 10, "To: +441234@example.invalid, +445678@example.invalid\n", 2},
+		{"a blocked tag", 10, "To: c+no@example.invalid, c+yes@example.invalid\n", 1},
 		{"no limit", 0, "To: " + recipients(50) + "\n", 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -68,6 +72,37 @@ func TestMailPoolFileMaxRecipients(t *testing.T) {
 				t.Errorf("RCPT commands: got %d, want %d", n, tc.want)
 			}
 		})
+	}
+}
+
+// TestDoneByMailbox checks that a mailbox that has the message doesn't get it
+// again at another +tag, if the block list has changed since.
+func TestDoneByMailbox(t *testing.T) {
+	setupTestConfig(t)
+	cfg.Mail.MXRelay = false
+	cfg.Mail.SMTPRelay = "localhost"
+	cfg.Files.Pooldir = t.TempDir()
+	cfg.Files.DestBlock = filepath.Join(t.TempDir(), "dest.blk")
+	if err := os.WriteFile(cfg.Files.DestBlock, []byte("a+1@example.invalid\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := newFakeSMTP(t, nil, false, "")
+	file := writePoolMessage(t, "To: a+1@example.invalid, a+2@example.invalid, b@example.invalid\n")
+	content, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := internalHeaderLine(time.Now().Format(shortdate), []string{"a+1@example.invalid"})
+	if err := os.WriteFile(file, append(header, stripInternalHeader(content)...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mailPoolFile(file); err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if len(server.rcpts) != 1 || !strings.Contains(server.rcpts[0], "b@example.invalid") {
+		t.Errorf("sent to %q, want only b", server.rcpts)
 	}
 }
 
