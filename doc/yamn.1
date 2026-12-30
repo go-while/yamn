@@ -527,13 +527,13 @@ the recipients are handed on as before, without it.
 .B mail.tor_socks
 is for .onion hosts only.  Mail to other hosts, a client's to its first
 remailer included, doesn't go through Tor, and neither do downloads of the
-keyring and stats, unless the environment variables
+keyring and stats, unless the environment variable
 .B HTTPS_PROXY
-and, for http URLs,
-.B HTTP_PROXY
-are set, to
+is set, to
 .I socks5h://127.0.0.1:9050
-for example.
+for example.  yamn uses it for http URLs, too, unless
+.B HTTP_PROXY
+names another proxy for them.
 .SS Several pingers
 By default the keyring and statistics come from a single pinger
 .RB ( urls.pubring
