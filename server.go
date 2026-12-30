@@ -156,11 +156,11 @@ func loopServer() (err error) {
 			log.Info("Performing midnight events")
 			// Remove expired keys from memory and rewrite a
 			// secring file without expired keys.
-			ensureKey(secret)
+			maintain("The key check", func() { ensureKey(secret) })
 			// Expire entries in the ID Log
-			idLogExpire()
+			maintain("Expiring old packet IDs", idLogExpire)
 			// Expire entries in the chunker
-			chunkClean()
+			maintain("Expiring old chunks", chunkClean)
 			// Delete old rejected mail and outbound messages
 			expireRejected()
 			expirePool()
@@ -288,6 +288,19 @@ func reopenDBs() error {
 	}
 	dbFailed = false
 	return nil
+}
+
+// maintain runs one of the daemon's midnight tasks.  They panic when they
+// can't write, on a full disk for example, and leave the files as they were:
+// the daemon goes on with those and tries again at the next midnight.  A new
+// key is made two days before the old one expires.
+func maintain(task string, run func()) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Errorf("%s failed: %v", task, r)
+		}
+	}()
+	run()
 }
 
 // ensureKey runs a key purge and generates a new key if none is active or

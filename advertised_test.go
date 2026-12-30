@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -182,5 +184,43 @@ func TestEnsureKeyAdvertised(t *testing.T) {
 		if ensureKey(r) {
 			t.Errorf("%d days behind: another new key generated", tt.behind)
 		}
+	}
+}
+
+// TestDiskErrorAtMidnight checks that a remailer that can't write its key
+// files at midnight goes on with those it has.
+func TestDiskErrorAtMidnight(t *testing.T) {
+	setupTestConfig(t)
+	s := newTestSecring()
+	pub, sec := eccGenerate()
+	id := s.Insert(pub, sec)
+	s.WriteSecret(id)
+	s.WritePublic(pub, id)
+	want, err := os.ReadFile(cfg.Files.Pubkey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Directories in the place of the new files.
+	for _, name := range []string{cfg.Files.Secring + ".new", cfg.Files.Pubkey + ".tmp"} {
+		if err := os.MkdirAll(filepath.Join(name, "x"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, task := range []func(){func() { ensureKey(s) }, func() { generateKeypair(s) }} {
+		failed := true
+		maintain("The key check", func() { task(); failed = false })
+		if !failed {
+			t.Error("the files were written")
+		}
+	}
+	if got, err := os.ReadFile(cfg.Files.Pubkey); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("key.txt is %q (error %v), want the old one", got, err)
+	}
+	r := newTestSecring()
+	if err := r.ImportSecring(); err != nil {
+		t.Fatal(err)
+	}
+	if adv, err := r.CheckAdvertised(); err != nil || adv != id {
+		t.Errorf("after a restart: advertising %s (error %v), want %s", adv, err, id)
 	}
 }

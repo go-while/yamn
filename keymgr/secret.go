@@ -209,8 +209,9 @@ func (s *Secring) WritePublic(pub []byte, keyidstr string) {
 	header += key.from.UTC().Format(date_format) + " "
 	header += key.until.UTC().Format(date_format)
 
-	// Open the file for writing
-	f, err := os.Create(s.pubkeyFile)
+	// The old file stays until the new one is complete.
+	tmp := s.pubkeyFile + ".tmp"
+	f, err := os.Create(tmp)
 	if err != nil {
 		panic(err)
 	}
@@ -222,7 +223,12 @@ func (s *Secring) WritePublic(pub []byte, keyidstr string) {
 	fmt.Fprintln(w, keyidstr)
 	fmt.Fprintln(w, hex.EncodeToString(pub))
 	fmt.Fprintln(w, "-----End Mix Key-----")
-	err = w.Flush()
+	if err = w.Flush(); err == nil {
+		err = f.Close()
+	}
+	if err == nil {
+		err = os.Rename(tmp, s.pubkeyFile)
+	}
 	if err != nil {
 		panic(err)
 	}
