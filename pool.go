@@ -396,12 +396,16 @@ func replyBatch(pingers bool) []string {
 	return append(again[:n], first[:min(len(first), maxRepliesPerBatch-n)]...)
 }
 
+var replyAgainLock sync.Mutex
+
 // replyAgain keeps a reply that couldn't be delivered for a second try, as a
 // pinger's mail server may put off all mail from strangers at first.  There is
 // only one: the request's From can be forged.  As many can wait for it as for
 // the first, apart from those, so that a flood of forged requests to servers
 // that don't answer takes no more room from the others.
 func replyAgain(filename string) bool {
+	replyAgainLock.Lock() // several workers count at the same time
+	defer replyAgainLock.Unlock()
 	if strings.HasPrefix(filename, againMark) || len(poolReplies(strings.HasPrefix(filename, pingerMark), true)) >= maxPooledReplies {
 		return false
 	}

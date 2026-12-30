@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -161,6 +162,35 @@ func TestReplyStop(t *testing.T) {
 		sendReplyFile(name)
 		if _, err := os.Stat(file); err != nil {
 			t.Errorf("%s: %s", name, err)
+		}
+	}
+}
+
+// TestReplyAgainCapped checks that not more than 32 replies wait for their second
+// try, also if several first tries fail at the same time.
+func TestReplyAgainCapped(t *testing.T) {
+	setupTarpitTest(t, time.Second)
+	for range 20 {
+		cfg.Files.Pooldir = t.TempDir()
+		write := func(name string) {
+			if err := os.WriteFile(filepath.Join(cfg.Files.Pooldir, name), []byte("x"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range maxPooledReplies - 1 {
+			write(fmt.Sprintf("r1-w%d", i))
+		}
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range 40 {
+			name := fmt.Sprintf("r%d", i+2)
+			write(name)
+			wg.Go(func() { <-start; replyAgain(name) })
+		}
+		close(start)
+		wg.Wait()
+		if n := len(poolReplies(false, true)); n != maxPooledReplies {
+			t.Fatalf("%d replies wait for a second try, want %d", n, maxPooledReplies)
 		}
 	}
 }
