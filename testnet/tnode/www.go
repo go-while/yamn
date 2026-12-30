@@ -114,7 +114,7 @@ func pubringNames(data []byte) []string {
 
 // mlist2For returns an mlist2.txt that lists every name as perfect, with
 // a latency of 5 minutes: inside yamn's default stats.minlat (2) and
-// stats.maxlat (60), so every remailer can be picked for a chain.
+// stats.maxlat (240), so every remailer can be picked for a chain.
 func mlist2For(names []string, now time.Time) []byte {
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "Stats-Version: 2.0\nGenerated: %s\n", now.UTC().Format("Mon 02 Jan 2006 15:04:05 GMT"))

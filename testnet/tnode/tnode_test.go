@@ -314,7 +314,7 @@ func TestMlist2Candidates(t *testing.T) {
 	if err := p.ImportStats(); err != nil {
 		t.Fatal(err)
 	}
-	// yamn's defaults: stats.minlat 2, maxlat 60, minrel 98, relfinal 99.
+	// yamn's defaults: stats.minlat 2, maxlat 240, minrel 98, relfinal 99.
 	if exits := p.Candidates(2, 60, 99, true); len(exits) != 2 {
 		t.Errorf("exit candidates %v, want 11101 and 11104", exits)
 	}

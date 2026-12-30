@@ -587,7 +587,7 @@ func (f *Flags) newConfig() *Config {
 	c.Stats.Minrel = 98.0
 	c.Stats.Relfinal = 99.0
 	c.Stats.Minlat = 2
-	c.Stats.Maxlat = 60
+	c.Stats.Maxlat = 240 // much lower: prefers remailers that hardly mix
 	c.Stats.Chain = "*,*,*"
 	c.Stats.Numcopies = 2
 	c.Stats.Distance = 2

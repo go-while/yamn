@@ -153,3 +153,11 @@ func TestMailWarnings(t *testing.T) {
 		}
 	}
 }
+
+// TestDefaultMaxlat checks that a remailer with little traffic, whose pool takes
+// more than an hour to fill, isn't left out of random chains by default.
+func TestDefaultMaxlat(t *testing.T) {
+	if s := new(Flags).newConfig().Stats; s.Maxlat < 120 {
+		t.Errorf("stats.maxlat is %d minutes by default", s.Maxlat)
+	}
+}

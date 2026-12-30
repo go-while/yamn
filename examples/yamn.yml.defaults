@@ -231,9 +231,11 @@ news:
 
 # How a client (or a remailer sending dummies) picks random remailers.
 stats:
-    # Latency range in minutes for random remailers
+    # Latency range in minutes for random remailers. One with few messages waits
+    # until it has enough to mix, an hour or two; a low maxlat leaves those out
+    # and prefers the ones that mix less
     minlat: 2
-    maxlat: 60
+    maxlat: 240
     # Minimum uptime in percent for random remailers
     minrel: 98
     # Minimum uptime in percent for a random exit remailer
