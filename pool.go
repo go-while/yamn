@@ -107,8 +107,9 @@ func sendUnmixed() {
 }
 
 // maxRepliesPerBatch is how many remailer-* replies are sent at a time.
-// They take one smtpTimeout at most, or two with a relay (see poolWorkers);
-// the rest wait for the next time.  At this rate those of a whole day (maxReplies) get through.
+// They take about one smtpTimeout at most, or two with a relay (see
+// poolWorkers); the rest wait for the next time.  At this rate those of a whole
+// day (maxReplies) get through.
 const maxRepliesPerBatch = 8
 
 // A message whose delivery fails for now leaves the mix: its file is renamed
@@ -270,12 +271,29 @@ func poolWorkers() int {
 }
 
 // sendPoolFiles sends the given pool files, poolWorkers at a time, and
-// returns when all are done.  After limit, unless that's 0, it starts no
-// other.  Names starting with "r" are remailer-* replies, the others outbound
-// messages.
+// returns when all are done.  Large messages have fewer workers, but of their
+// own, so that the others don't wait for them.  After limit, unless that's 0, it
+// starts no other.  Names starting with "r" are remailer-* replies, the others
+// outbound messages.
 func sendPoolFiles(filenames []string, limit time.Duration) {
 	start := time.Now()
-	sem := make(chan struct{}, poolWorkers())
+	var large, others []string
+	for _, name := range filenames {
+		if info, err := os.Stat(path.Join(cfg.Files.Pooldir, name)); err == nil && info.Size() > largeBytes {
+			large = append(large, name)
+		} else {
+			others = append(others, name)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { sendFiles(large, largeWorkers, start, limit) })
+	sendFiles(others, poolWorkers(), start, limit)
+	wg.Wait()
+}
+
+// sendFiles sends pool files for sendPoolFiles, workers at a time.
+func sendFiles(filenames []string, workers int, start time.Time, limit time.Duration) {
+	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
 	for _, filename := range filenames {
 		select {

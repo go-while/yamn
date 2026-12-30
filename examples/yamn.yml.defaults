@@ -203,8 +203,8 @@ mail:
     # Content-Disposition.
     allow_headers: []
     # Most recipients (To, Cc and Bcc, after the block list) an exit mails a
-    # message to. A message with more is not delivered, nor one with over 64 kB
-    # in these headers. 0 means no limit.
+    # message to. A message with more is not delivered, nor one whose headers
+    # have more than 64 kB. 0 means no limit.
     max_recipients: 10
 
 # News posting by an exit (off without a server). A message with a Newsgroups
@@ -262,9 +262,9 @@ pool:
     # sends the waiting remailer-* replies (one attempt each, not mixed).
     # Several files are sent at the same time, so that a slow mail server
     # doesn't hold up the others: up to 50 with direct delivery or tor_socks,
-    # else 4. As many are tried again at that time, and as many of those whose
-    # mail servers once took too long: up to 150 (or 12) connections, and 8
-    # (or 4) more for the replies.
+    # else 4, and 4 more over 256 kB. As many are tried again at that time, and
+    # as many of those whose mail servers once took too long: up to 162 (or 24)
+    # connections, and 8 (or 4) more for the replies.
     loop: 300
     # Delete outbound messages older than this many days (a client's after 11
     # at the latest, as remailers refuse older packets). Messages are retried
