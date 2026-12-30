@@ -46,11 +46,11 @@ func TestChunkExpire(t *testing.T) {
 		t.Errorf("Only pkeep should remain in the pool, %d files left", len(left))
 	}
 	for _, key := range []string{"old", "bad"} {
-		if items := ChunkDb.Get([]byte(key), 2); items[0] != "" || items[1] != "" {
+		if items := storedChunks(t, []byte(key), 2); items[0] != "" || items[1] != "" {
 			t.Errorf("Record %q should be deleted, got %q", key, items)
 		}
 	}
-	if items := ChunkDb.Get([]byte("keep"), 2); items[0] != "pkeep" {
+	if items := storedChunks(t, []byte("keep"), 2); items[0] != "pkeep" {
 		t.Errorf("Record \"keep\" should be retained, got %q", items)
 	}
 }

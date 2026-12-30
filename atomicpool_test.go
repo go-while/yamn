@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -160,5 +161,17 @@ func TestProcessMailReadsCur(t *testing.T) {
 	delivered := poolFiles(t, pool, "m")
 	if len(delivered) != 1 || !bytes.HasSuffix(delivered[0], []byte("Hello from yamn")) {
 		t.Fatalf("the message in cur should be pooled, got %d pool files", len(delivered))
+	}
+}
+
+// TestUnreadableMaildirLogged checks that a remailer that can't read its mail
+// says so.
+func TestUnreadableMaildirLogged(t *testing.T) {
+	setupTestConfig(t)
+	cfg.Files.Maildir = filepath.Join(t.TempDir(), "gone")
+	logged := captureLog(t)
+	processMail(nil)
+	if want := cfg.Files.Maildir + "/cur: "; !strings.Contains(logged.String(), want) {
+		t.Errorf("the log has no %q:\n%s", want, logged)
 	}
 }

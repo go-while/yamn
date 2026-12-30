@@ -54,6 +54,16 @@ func setupChunkDbOnly(t *testing.T) {
 	})
 }
 
+// storedChunks returns the chunk files recorded for a message, or n empty names.
+func storedChunks(t *testing.T, messageID []byte, n int) []string {
+	t.Helper()
+	items, err := ChunkDb.Get(messageID, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return items
+}
+
 func testFinal(chunkNum, numChunks int) *slotFinal {
 	f := newSlotFinal()
 	f.setNumChunks(numChunks)

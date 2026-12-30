@@ -166,7 +166,7 @@ func TestExitMaxSize(t *testing.T) {
 		if n := len(poolFiles(t, pool, "")); n != 0 {
 			t.Errorf("Oversized message's chunks should be deleted, got %d files", n)
 		}
-		if items := ChunkDb.Get(first.messageID, 2); items[0] != "" || items[1] != "" {
+		if items := storedChunks(t, first.messageID, 2); items[0] != "" || items[1] != "" {
 			t.Errorf("Chunk record should be deleted, got %q", items)
 		}
 	})

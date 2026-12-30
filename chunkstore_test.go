@@ -97,7 +97,7 @@ func TestPartialChunkLimit(t *testing.T) {
 	if n := len(poolFiles(t, pool, "p")); n != 3 {
 		t.Errorf("expected 3 stored chunks, got %d", n)
 	}
-	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 1 {
+	if items := storedChunks(t, b1.getMessageID(), 3); countEmpty(items) != 1 {
 		t.Errorf("message b should keep both its chunks, got %q", items)
 	}
 }
@@ -123,7 +123,7 @@ func TestPartialChunkLimitOrphans(t *testing.T) {
 		t.Error("a chunk should be refused when dropping all tracked messages isn't enough")
 	}
 	for _, f := range []*slotFinal{a1, b1} {
-		if items := ChunkDb.Get(f.getMessageID(), 3); countEmpty(items) != 2 {
+		if items := storedChunks(t, f.getMessageID(), 3); countEmpty(items) != 2 {
 			t.Errorf("no partial message should be dropped for a refused chunk, got %q", items)
 		}
 	}
@@ -157,10 +157,10 @@ func TestEvictFirstArrived(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 3 {
+	if items := storedChunks(t, a1.getMessageID(), 3); countEmpty(items) != 3 {
 		t.Errorf("the message that arrived first should be dropped, got %q", items)
 	}
-	if items := ChunkDb.Get(b1.getMessageID(), 3); countEmpty(items) != 2 {
+	if items := storedChunks(t, b1.getMessageID(), 3); countEmpty(items) != 2 {
 		t.Errorf("the newer message should stay, got %q", items)
 	}
 }
@@ -188,14 +188,48 @@ func TestEvictCountsExistingFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	items := ChunkDb.Get(a1.getMessageID(), 3)
+	items := storedChunks(t, a1.getMessageID(), 3)
 	if err := os.Remove(filepath.Join(pool, items[0])); err != nil {
 		t.Fatal(err)
 	}
-	if ChunkDb.EvictOldest(nil, 2) {
-		t.Error("one file is left, two can't be freed")
+	if ok, err := ChunkDb.EvictOldest(nil, 2); ok || err != nil {
+		t.Errorf("EvictOldest = %t, %v: one file is left, two can't be freed", ok, err)
 	}
-	if items := ChunkDb.Get(a1.getMessageID(), 3); countEmpty(items) != 1 {
+	if items := storedChunks(t, a1.getMessageID(), 3); countEmpty(items) != 1 {
+		t.Errorf("the record should stay, got %q", items)
+	}
+}
+
+// TestEvictReadError checks that a database that can't be read isn't taken for
+// one with too little to drop: the new chunk would be lost.
+func TestEvictReadError(t *testing.T) {
+	setupChunkDb(t)
+	ChunkDb.db.Close()
+	if ok, err := ChunkDb.EvictOldest(nil, 1); ok || err == nil {
+		t.Errorf("EvictOldest = %t, %v, want an error", ok, err)
+	}
+}
+
+// TestEvictDeleteError checks that a chunk file which can't be deleted keeps its
+// record and doesn't count as space: nothing would find it again otherwise.
+func TestEvictDeleteError(t *testing.T) {
+	pool := setupChunkDb(t)
+	a := testFinal(1, 3)
+	if err := smtpMethod([]byte("chunk"), a); err != nil {
+		t.Fatal(err)
+	}
+	// A directory with something in it can't be deleted either.
+	file := filepath.Join(pool, storedChunks(t, a.getMessageID(), 3)[0])
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(file, "x"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ChunkDb.EvictOldest(nil, 1); ok || err == nil {
+		t.Errorf("EvictOldest = %t, %v, want an error", ok, err)
+	}
+	if items := storedChunks(t, a.getMessageID(), 3); countEmpty(items) != 2 {
 		t.Errorf("the record should stay, got %q", items)
 	}
 }
@@ -212,7 +246,7 @@ func TestEvictLoweredChunkLimit(t *testing.T) {
 		if err := smtpMethod([]byte("chunk"), f); err != nil {
 			t.Fatal(err)
 		}
-		items := ChunkDb.Get(f.getMessageID(), 3)
+		items := storedChunks(t, f.getMessageID(), 3)
 		ts := base.Add(time.Duration(i) * 10 * time.Second)
 		if err := os.Chtimes(filepath.Join(pool, items[0]), ts, ts); err != nil {
 			t.Fatal(err)
@@ -229,12 +263,12 @@ func TestEvictLoweredChunkLimit(t *testing.T) {
 		t.Errorf("expected 2 stored chunks, got %d", n)
 	}
 	for _, dropped := range []*slotFinal{a1, b1, c1} {
-		if items := ChunkDb.Get(dropped.getMessageID(), 3); countEmpty(items) != 3 {
+		if items := storedChunks(t, dropped.getMessageID(), 3); countEmpty(items) != 3 {
 			t.Errorf("older partial should be dropped, got %q", items)
 		}
 	}
 	for _, kept := range []*slotFinal{d1, e1} {
-		if items := ChunkDb.Get(kept.getMessageID(), 3); countEmpty(items) != 2 {
+		if items := storedChunks(t, kept.getMessageID(), 3); countEmpty(items) != 2 {
 			t.Errorf("newest partial should stay, got %q", items)
 		}
 	}

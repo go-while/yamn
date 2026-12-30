@@ -614,6 +614,7 @@ func processMail(secret *keymgr.Secring) (err error) {
 	}
 	keys, err := dir.Keys()
 	if err != nil {
+		log.Warnf("Reading %s/cur: %s", cfg.Files.Maildir, err)
 		return
 	}
 	newMsgs := len(keys)

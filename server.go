@@ -244,8 +244,9 @@ var dbFailed bool
 // log: it failed to write or to delete them.
 var unforgotten [][]byte
 
-// dbWriteError returns err as a local write failure, so the packet is kept
-// and processed again, and has the databases opened again before that.
+// dbWriteError returns err, of a write or a read, as a local failure, so the
+// packet is kept and processed again, and has the databases opened again before
+// that.
 func dbWriteError(what string, err error) error {
 	dbFailed = true
 	return fmt.Errorf("%w: %s: %w", errPoolWrite, what, err)
@@ -855,7 +856,10 @@ func smtpMethod(plain []byte, final *slotFinal) (err error) {
 		return
 	}
 	// Fetch the chunks info from the DB for the given message ID
-	chunks := ChunkDb.Get(final.getMessageID(), final.getNumChunks())
+	chunks, err := ChunkDb.Get(final.getMessageID(), final.getNumChunks())
+	if err != nil {
+		return dbWriteError("chunk database", err)
+	}
 	// A stored record from an earlier chunk must agree with this header,
 	// otherwise the chunk number below could index outside it.
 	if len(chunks) != final.getNumChunks() {
@@ -909,7 +913,11 @@ func smtpMethod(plain []byte, final *slotFinal) (err error) {
 		// wouldn't make room.
 		if cfg.Remailer.ChunkLimit > 0 && countEmpty(chunks) > 1 {
 			if n := ChunkDb.Count(); n >= cfg.Remailer.ChunkLimit {
-				if !ChunkDb.EvictOldest(final.getMessageID(), n-cfg.Remailer.ChunkLimit+1) {
+				ok, eerr := ChunkDb.EvictOldest(final.getMessageID(), n-cfg.Remailer.ChunkLimit+1)
+				if eerr != nil {
+					return dbWriteError("chunk database", eerr)
+				}
+				if !ok {
 					err = fmt.Errorf("refusing chunk: %d partial chunks stored, chunk_limit is %d", n, cfg.Remailer.ChunkLimit)
 					return
 				}

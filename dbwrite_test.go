@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -35,5 +37,39 @@ func TestChunkRecordWriteError(t *testing.T) {
 	}
 	if n := len(poolFiles(t, pool, "p")); n != 0 {
 		t.Errorf("%d chunk files left without a record", n)
+	}
+	// The same for a record that can't be read.
+	ChunkDb.Close()
+	if err := smtpMethod([]byte("part one"), testFinal(1, 2)); !errors.Is(err, errPoolWrite) {
+		t.Errorf("smtpMethod = %v without the database, want errPoolWrite", err)
+	}
+}
+
+// TestChunkReadError checks that the packet with the last chunk is kept while
+// another chunk can't be read, and assembles the message later.
+func TestChunkReadError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs file modes")
+	}
+	pool := setupChunkDb(t)
+	first, second := testFinal(1, 2), testFinal(2, 2)
+	second.messageID = first.messageID
+	if err := smtpMethod([]byte("part one"), first); err != nil {
+		t.Fatal(err)
+	}
+	chunk := filepath.Join(pool, poolFilesNames(t, pool, "p")[0])
+	for _, tt := range []struct {
+		mode os.FileMode
+		want error
+	}{{0, errPoolWrite}, {0600, nil}} {
+		if err := os.Chmod(chunk, tt.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := smtpMethod([]byte("part two"), second); !errors.Is(err, tt.want) {
+			t.Errorf("chunk file with mode %o: smtpMethod = %v, want %v", tt.mode, err, tt.want)
+		}
+	}
+	if m := poolFiles(t, pool, "m"); len(m) != 1 || !strings.HasSuffix(string(m[0]), "\npart onepart two") {
+		t.Errorf("messages delivered: %q", m)
 	}
 }

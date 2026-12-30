@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/ioutil"
 	"os"
@@ -45,20 +46,16 @@ func (chunk *Chunk) SetExpire(days int) {
 
 // Get returns the content associated with messageID.  If messageID is
 // unknown, an empty slice of len numChunks is returned.
-func (chunk *Chunk) Get(messageID []byte, numChunks int) (items []string) {
-	var err error
-	var content []byte
-	content, err = chunk.db.Get(messageID, nil)
-	if err != nil {
-		if err.Error() == "leveldb: not found" {
-			items = make([]string, numChunks)
-		} else {
-			panic(err)
-		}
-	} else {
-		_, items = chunkItems(content)
+func (chunk *Chunk) Get(messageID []byte, numChunks int) (items []string, err error) {
+	content, err := chunk.db.Get(messageID, nil)
+	if errors.Is(err, leveldb.ErrNotFound) {
+		return make([]string, numChunks), nil
 	}
-	return
+	if err != nil {
+		return nil, err
+	}
+	_, items = chunkItems(content)
+	return items, nil
 }
 
 // chunkItems splits a chunk DB record into its expiry date stamp (the first
@@ -147,7 +144,8 @@ func (chunk *Chunk) Housekeep() (ret, del int) {
 // Assemble takes all the file chunks, assembles them in order and stores the
 // result back into the pool as a new outbound file, whose name it returns.
 // If a chunk can't be read or the result can't be written, nothing is
-// pooled and the chunks are kept.
+// pooled and the chunks are kept.  Unless a chunk is gone, that's errPoolWrite,
+// so the packet is processed again.
 func (chunk *Chunk) Assemble(items []string) (filename string, err error) {
 	// Each chunk file starts with its own internal header.  Write one for the
 	// assembled message and strip them from the chunks, otherwise they end up
@@ -155,8 +153,11 @@ func (chunk *Chunk) Assemble(items []string) (filename string, err error) {
 	content := [][]byte{internalHeader()}
 	for _, c := range items {
 		b, err := os.ReadFile(path.Join(cfg.Files.Pooldir, c))
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("missing chunk: %w", err)
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: reading a chunk: %w", errPoolWrite, err)
 		}
 		content = append(content, stripInternalHeader(b))
 	}
@@ -283,15 +284,14 @@ func firstArrival(items []string) (first time.Time, n int) {
 // the oldest chunk file decides.  How many chunks a message has or misses
 // doesn't count, as a sender chooses both.  It deletes nothing and returns
 // false if all other partial messages together have fewer than need chunk
-// files.
-func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
+// files.  An error means that it can't tell, or that too few could be read or deleted.
+func (chunk *Chunk) EvictOldest(keep []byte, need int) (ok bool, err error) {
 	// A record lists up to maxChunks files, so the candidates don't keep
 	// their lists: that would take tens of MB at a high chunk_limit.
 	type partial struct {
 		key     []byte
 		stamp   string
 		arrived time.Time
-		files   int
 	}
 	var candidates []partial
 	total := 0
@@ -310,13 +310,13 @@ func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
 			key:     append([]byte(nil), iter.Key()...),
 			stamp:   strings.Clone(stamp),
 			arrived: arrived,
-			files:   files,
 		})
 		total += files
 	}
+	err = iter.Error()
 	iter.Release()
-	if total < need {
-		return false
+	if err != nil || total < need {
+		return false, err
 	}
 	slices.SortFunc(candidates, func(a, b partial) int {
 		if c := strings.Compare(a.stamp, b.stamp); c != 0 {
@@ -328,20 +328,41 @@ func (chunk *Chunk) EvictOldest(keep []byte, need int) bool {
 		return bytes.Compare(a.key, b.key)
 	})
 	freed := 0
+	var failed error
 	for _, p := range candidates {
 		if freed >= need {
 			break
 		}
-		for _, item := range chunk.Get(p.key, 0) {
-			if item != "" {
-				os.Remove(path.Join(cfg.Files.Pooldir, item))
+		items, err := chunk.Get(p.key, 0)
+		if err != nil {
+			log.Warnf("Partial message %x can't be read: %s", p.key, err)
+			failed = err
+			continue
+		}
+		var stays error
+		for _, item := range items {
+			if item == "" {
+				continue
 			}
+			if err := os.Remove(path.Join(cfg.Files.Pooldir, item)); err == nil {
+				freed++
+			} else if !errors.Is(err, os.ErrNotExist) {
+				stays = err
+			}
+		}
+		if stays != nil {
+			// Without its record, a file that stays wouldn't be found again.
+			log.Warnf("Partial message %x can't be deleted: %s", p.key, stays)
+			failed = stays
+			continue
 		}
 		chunk.Delete(p.key)
 		log.Infof("chunk_limit reached: dropped the partial message %x", p.key)
-		freed += p.files
 	}
-	return true
+	if freed < need {
+		return false, failed
+	}
+	return true, nil
 }
 
 // Expire iterates the DB and deletes entries (and files) that exceed the
