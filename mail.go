@@ -876,10 +876,7 @@ func mailRecipients(payload []byte, sendTo []string, limit time.Duration) (done 
 // usesSMTPRelay reports whether mail goes to smtp_relay: with sendmail, or
 // when mx_relay is off (and neither outfile nor pipe is set).
 func usesSMTPRelay() bool {
-	if cfg.Mail.Outfile || strings.TrimSpace(cfg.Mail.Pipe) != "" {
-		return false
-	}
-	return cfg.Mail.Sendmail || !cfg.Mail.MXRelay
+	return cfg.UsesSMTPRelay()
 }
 
 // relaySend mails payload to sendTo through smtp_relay.  Recipients at

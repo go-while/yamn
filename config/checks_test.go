@@ -101,6 +101,16 @@ func TestValidate(t *testing.T) {
 		"mail:\n    tor_socks: \":9050\"\n",
 		"mail:\n    tor_socks: 127.0.0.1:99999\n",
 		"mail:\n    tor_socks: 127.0.0.1:tor\n",
+		"mail:\n    smtp_relay: smtp.example.org\n    mx_relay: false\n    username: me\n    password: x\n    usetls: false\n",
+		"mail:\n    smtp_relay: relay.onion\n    mx_relay: false\n",
+		"pool:\n    max_age: 999999\n",
+		"pool:\n    rejected_age: 999999\n",
+		"remailer:\n    id_expire: 999999\n",
+		"remailer:\n    chunk_expire: 999999\n",
+		"remailer:\n    max_age: 999999\n",
+		"remailer:\n    key_life: 999999\n",
+		"remailer:\n    key_life: 2\n",
+		"remailer:\n    key_grace: 999999\n",
 	} {
 		cfgFile := filepath.Join(t.TempDir(), "yamn.yml")
 		if err := os.WriteFile(cfgFile, []byte(bad), 0600); err != nil {
@@ -108,6 +118,21 @@ func TestValidate(t *testing.T) {
 		}
 		if _, err := (&Flags{Config: cfgFile}).ParseConfig(); err == nil {
 			t.Errorf("%q: no error", bad)
+		}
+	}
+	for _, good := range []string{
+		"mail:\n    smtp_relay: 127.0.0.1\n    mx_relay: false\n    username: me\n    password: x\n    usetls: false\n",
+		"mail:\n    smtp_relay: smtp.example.org\n    mx_relay: false\n    username: me\n    usetls: false\n", // no login
+		"mail:\n    smtp_relay: smtp.example.org\n    username: me\n    password: x\n    usetls: false\n    pipe: /bin/x\n",
+		"mail:\n    smtp_relay: relay.onion\n    mx_relay: false\n    tor_socks: 127.0.0.1:9050\n",
+		"remailer:\n    id_expire: 36500\n    key_life: 3\n",
+	} {
+		cfgFile := filepath.Join(t.TempDir(), "yamn.yml")
+		if err := os.WriteFile(cfgFile, []byte(good), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (&Flags{Config: cfgFile}).ParseConfig(); err != nil {
+			t.Errorf("%q: %s", good, err)
 		}
 	}
 	if err := (&Flags{}).newConfig().validate(); err != nil {
@@ -135,6 +160,10 @@ func TestMailWarnings(t *testing.T) {
 		{relay + "    mx_relay: false\n    password: x\n", 0644, "chmod 600"},
 		{relay + "    mx_relay: false\n    password: x\n", 0640, ""},
 		{"news:\n    password: x\n", 0604, "chmod 600"},
+		{"mail:\n    mx_relay: false\n", 0600, "still the default"},
+		{"mail:\n    sendmail: true\n", 0600, "still the default"},
+		{"mail:\n    pipe: /usr/sbin/sendmail -i\n    mx_relay: false\n", 0600, ""},
+		{"mail:\n    pipe: /usr/sbin/sendmail -i\n    require_tls: true\n", 0600, "require_tls has no effect"},
 	} {
 		cfgFile := filepath.Join(t.TempDir(), "yamn.yml")
 		if err := os.WriteFile(cfgFile, []byte(tc.yaml), 0600); err != nil {

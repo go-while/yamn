@@ -149,7 +149,7 @@ mail:
     usetls: true
     # Require verified TLS for every delivery, including directly to a
     # recipient's MX (which otherwise uses opportunistic TLS). Mail that can't
-    # be delivered this way stays in the pool. Implies usetls.
+    # be delivered this way stays in the pool. Implies usetls. No effect with pipe.
     require_tls: false
     # SMTP relay and port, for all mail when mx_relay is off or sendmail is
     # on. The default is the upstream author's server, which only relays for
@@ -319,7 +319,7 @@ remailer:
     # Reject packets older than this many days. Somebody who holds a packet back
     # can tell it from the others by its dates and keys, the easier the older it is
     max_age: 7
-    # Days a remailer key is valid, and how long it's kept after its last day, for
+    # Days a remailer key is valid (at least 3), and how long it's kept after its last day, for
     # packets that are still on their way (at least 1). Not longer than needed:
     # a packet to an old key can be told from all others, and whoever gets hold
     # of the secret keyring can read recorded packets to the keys in it

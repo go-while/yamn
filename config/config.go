@@ -693,6 +693,15 @@ func unknownOptions(name string, data []byte) (warnings []string) {
 // show others more than their author may expect.
 func (c *Config) mailWarnings(cfgFile string) (warnings []string) {
 	m := c.Mail
+	if c.UsesSMTPRelay() && m.SMTPRelay == DefaultSMTPRelay {
+		warnings = append(warnings, "mail.smtp_relay is still the default "+DefaultSMTPRelay+
+			", a server of the upstream author that refuses to relay for other hosts unless "+
+			"they're allowed there. Set smtp_relay to your own mail server, or use mx_relay.")
+	}
+	if m.RequireTLS && strings.TrimSpace(m.Pipe) != "" && !m.Outfile {
+		warnings = append(warnings, "mail.require_tls has no effect with mail.pipe: "+
+			"how the command sends the mail is up to it.")
+	}
 	if (m.SMTPRelay != DefaultSMTPRelay || m.Username != "") &&
 		m.MXRelay && !m.Sendmail && !m.Outfile && strings.TrimSpace(m.Pipe) == "" {
 		warnings = append(warnings, "mail.smtp_relay isn't used: with "+
@@ -713,6 +722,12 @@ func (c *Config) mailWarnings(cfgFile string) (warnings []string) {
 	return
 }
 
+// UsesSMTPRelay reports whether outbound mail goes to mail.smtp_relay.
+func (c *Config) UsesSMTPRelay() bool {
+	m := c.Mail
+	return !m.Outfile && strings.TrimSpace(m.Pipe) == "" && (m.Sendmail || !m.MXRelay)
+}
+
 // validate checks the values that would make yamn fail or panic later.
 func (c *Config) validate() error {
 	var errs []error
@@ -727,6 +742,21 @@ func (c *Config) validate() error {
 	check(s.Maxlat >= s.Minlat, "stats.maxlat (%d) must be at least stats.minlat (%d)", s.Maxlat, s.Minlat)
 	check(s.Minrel >= 0 && s.Minrel <= 100, "stats.minrel must be 0 to 100, not %g", s.Minrel)
 	check(s.Relfinal >= 0 && s.Relfinal <= 100, "stats.rel_final must be 0 to 100, not %g", s.Relfinal)
+	// Far more would overflow a time.Duration, and what should last for ever
+	// would be over at once: packet IDs, keys, mail.
+	const maxDays = 36500
+	for _, d := range []struct {
+		name string
+		days int
+	}{
+		{"pool.max_age", c.Pool.MaxAge}, {"pool.rejected_age", c.Pool.RejectedAge},
+		{"remailer.id_expire", c.Remailer.IDexp}, {"remailer.chunk_expire", c.Remailer.ChunkExpire},
+		{"remailer.max_age", c.Remailer.MaxAge}, {"remailer.key_life", c.Remailer.Keylife},
+		{"remailer.key_grace", c.Remailer.Keygrace},
+	} {
+		check(d.days <= maxDays, "%s must be at most %d days, not %d", d.name, maxDays, d.days)
+	}
+	check(c.Remailer.Keylife >= 3, "remailer.key_life must be at least 3 days, not %d: the next key is made 2 days before the end", c.Remailer.Keylife)
 	check(c.Urls.KeyQuorum >= 1, "urls.key_quorum must be at least 1, not %d", c.Urls.KeyQuorum)
 	check(slices.Contains([]string{"hold", "warn", "off"}, c.Urls.KeyPinning),
 		"urls.key_pinning must be hold, warn or off, not %q", c.Urls.KeyPinning)
@@ -743,6 +773,15 @@ func (c *Config) validate() error {
 		n, perr := strconv.Atoi(port)
 		check(err == nil && host != "" && perr == nil && n > 0 && n < 65536,
 			"mail.tor_socks must be host:port, e.g. 127.0.0.1:9050, not %q", c.Mail.TorSocks)
+	}
+	if m := c.Mail; c.UsesSMTPRelay() {
+		host := strings.ToLower(strings.TrimSuffix(m.SMTPRelay, "."))
+		onion := strings.HasSuffix(host, ".onion")
+		check(!onion || m.TorSocks != "", "mail.smtp_relay is a .onion host, which needs mail.tor_socks")
+		ip := net.ParseIP(host)
+		local := host == "localhost" || ip != nil && ip.IsLoopback()
+		check(m.UseTLS || m.RequireTLS || m.Username == "" || m.Password == "" || onion || local,
+			"mail.password would cross the network unencrypted: set mail.usetls")
 	}
 	if n := c.News; n.Server != "" {
 		host, _, err := net.SplitHostPort(n.Server)
