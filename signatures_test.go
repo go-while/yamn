@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -388,5 +390,54 @@ func TestRefreshKeyringStaleSigned(t *testing.T) {
 	// Nor does c say which keys are still published.
 	if n := len(pingerKeyrings()); n != 2 {
 		t.Errorf("key pinning looks at %d keyrings, want those of a and b", n)
+	}
+}
+
+// TestOldSignedStats checks that the last stats of a signing pinger that
+// can't be reached still keep another one from moving the median alone,
+// although pingers sign their stats for a few hours only.
+func TestOldSignedStats(t *testing.T) {
+	setupTestConfig(t)
+	oldPubring := Pubring
+	t.Cleanup(func() { Pubring = oldPubring })
+	alpha, _ := pingerKey("alpha", 1)
+	stats := func(uptime string) []byte {
+		return []byte(pingerStats("alpha        000000000000    :10   ++++++++++++  " + uptime + "%  D"))
+	}
+	now := time.Now()
+	cfg.Urls.KeyQuorum = 2
+	cfg.Urls.Pingers = nil
+	for i, uptime := range []string{"100.0", "  0.0", "100.0"} {
+		name, key, srv := string(rune('a'+i)), minisigntest.NewKey(byte(21+i)), newSignedPinger(t)
+		srv.publish("pubring.mix", []byte(alpha), key, minisigntest.Comment("pubring.mix", now, 48*time.Hour))
+		if name != "c" {
+			srv.publish("mlist2.txt", stats(uptime), key, minisigntest.Comment("mlist2.txt", now, 6*time.Hour))
+		} else {
+			file, content := pingerFile(cfg.Files.Mlist2, name), stats(uptime)
+			sig := key.Sign(content, minisigntest.Comment("mlist2.txt", now.Add(-7*time.Hour), 6*time.Hour))
+			if err := errors.Join(os.WriteFile(file, content, 0600), os.WriteFile(file+signatureSuffix, sig, 0600)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg.Urls.Pingers = append(cfg.Urls.Pingers, config.Pinger{
+			Name: name, Pubring: srv.URL + "/pubring.mix", Mlist2: srv.URL + "/mlist2.txt", Keys: []string{key.Public()},
+		})
+	}
+	refreshKeyring(true)
+	Pubring = newPubring()
+	if err := errors.Join(importPubring(), Pubring.ImportStats()); err != nil {
+		t.Fatal(err)
+	}
+	if c := Pubring.Candidates(0, 480, 98, false); len(c) != 1 {
+		t.Errorf("one pinger's 0%% took alpha out of the random choice: %v", c)
+	}
+	// With one other pinger's they aren't enough.
+	cfg.Urls.Pingers = slices.Delete(cfg.Urls.Pingers, 1, 2)
+	if err := os.Remove(cfg.Files.Mlist2); err != nil {
+		t.Fatal(err)
+	}
+	refreshKeyring(true)
+	if _, err := os.Stat(cfg.Files.Mlist2); err == nil {
+		t.Error("the old stats count towards the quorum")
 	}
 }

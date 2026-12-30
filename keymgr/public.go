@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/dchest/blake2s"
 	"io"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -158,7 +159,7 @@ func (p Pubring) Candidates(minlat, maxlat int, minrel float32, exit bool) (c []
 		if stats.latent < minlat || stats.latent > maxlat {
 			continue
 		}
-		if stats.uptime < int(minrel*10) {
+		if stats.uptime < int(math.Round(float64(minrel)*10)) {
 			continue
 		}
 		c = append(c, addy)
@@ -311,6 +312,7 @@ func readStats(r io.Reader, name string, warn warnFunc) (generated time.Time, ro
 	scanner, skipped := lineScanner(r)
 	defer warnSkipped(warn, name, skipped)
 	warn = atMost(warn)
+	index := make(map[string]int) // name -> its place in rows
 	parsePhase := 0
 	/* Stat phases are:
 	0 Want Generated timestamp
@@ -354,10 +356,19 @@ func readStats(r io.Reader, name string, warn warnFunc) (generated time.Time, ro
 			if !ok {
 				continue
 			}
+			// The stats have only names.  If a second remailer uses a name,
+			// its row mustn't put the first one out of use.
+			if i, ok := index[row.name]; ok {
+				if old := rows[i]; row.uptime > old.uptime || row.uptime == old.uptime && row.latent < old.latent {
+					rows[i] = row
+				}
+				continue
+			}
 			if len(rows) == maxKeys {
 				err = fmt.Errorf("more than %d remailers in the stats", maxKeys)
 				return
 			}
+			index[row.name] = len(rows)
 			rows = append(rows, row)
 		}
 	}
@@ -408,7 +419,7 @@ func parseStatsRow(elements []string, warn warnFunc) (row statsRow, ok bool) {
 		return
 	}
 	// Element 4 is Uptime in format (xxx.xx)
-	uptmp, err := strconv.ParseFloat(elements[4], 32)
+	uptmp, err := strconv.ParseFloat(elements[4], 64)
 	if err != nil {
 		warn("%s: Invalid uptime", row.name)
 		return
@@ -419,7 +430,7 @@ func parseStatsRow(elements []string, warn warnFunc) (row statsRow, ok bool) {
 		return
 	}
 	row.latent = (lathrs * 60) + latmin
-	row.uptime = int(uptmp * 10)
+	row.uptime = int(math.Round(uptmp * 10))
 	return row, true
 }
 

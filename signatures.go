@@ -152,14 +152,17 @@ func checkTrusted(t minisign.Trusted, name string, now time.Time) error {
 	case t.File != name:
 		return fmt.Errorf("signature is for %q, not %q", t.File, name)
 	case !now.Before(t.Expires):
-		return fmt.Errorf("signature expired at %s", when(t.Expires))
+		return fmt.Errorf("%w: it expired at %s", errOldSignature, when(t.Expires))
 	case t.Timestamp.After(now.Add(maxSignatureSkew)):
 		return fmt.Errorf("signature made in the future, at %s", when(t.Timestamp))
 	case maxAge > 0 && now.Sub(t.Timestamp) > maxAge:
-		return fmt.Errorf("signature made at %s, more than %d hours ago", when(t.Timestamp), cfg.Urls.MaxSignatureAge)
+		return fmt.Errorf("%w: made at %s, more than %d hours ago", errOldSignature, when(t.Timestamp), cfg.Urls.MaxSignatureAge)
 	}
 	return nil
 }
+
+// errOldSignature is a good signature that has expired or grown too old.
+var errOldSignature = errors.New("signature too old")
 
 // signedOnly returns content, a pinger's copy of a file downloaded from
 // rawURL into filename, if the signature stored next to it still holds:

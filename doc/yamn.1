@@ -531,7 +531,9 @@ is at most
 .B stats.stale_hours
 old.  They must come from as many pingers as a key.  If fewer than
 2\(mu\fBkey_quorum\fR\-1 fresh ones list the remailer (3 by default), older ones
-fill in, newest first: then a wrong pinger can't move the median beyond the
+fill in, newest first, and those whose signature isn't valid any more last (see
+.BR "Pinger signatures" ):
+then a wrong pinger can't move the median beyond the
 values of the others.  With only two pingers it can.  Without enough of them the
 remailer gets no statistics (so it isn't chosen at random, unless a remailer
 finds no other and drops its limits for a dummy or a random hop).  Statistics dated
@@ -662,7 +664,10 @@ still holds: once it has expired or is more than
 .B urls.max_signature_age_hours
 old, the pinger is left out, with a warning, until a new signed download
 replaces it.  So a pinger that stops signing, or whose files are held
-back, can't keep voting with an old keyring.  If too few pingers are left
+back, can't keep voting with an old keyring.  Its old statistics can still
+fill in for the median (see
+.BR "Several pingers" ),
+but don't count towards the quorum.  If too few pingers are left
 for
 .BR urls.key_quorum ,
 the current keyring is kept.  A single pinger

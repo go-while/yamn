@@ -475,6 +475,53 @@ func TestMergeStatsQuorum(t *testing.T) {
 	}
 }
 
+// TestMergeOldSignedStats checks that stats whose signature is too old still
+// guard the median, but don't count towards the quorum.
+func TestMergeOldSignedStats(t *testing.T) {
+	ring := testPubring(alpha)
+	good := PingerFiles{Name: "a", Pubring: ring, Stats: testStats(time.Hour, "alpha 10 100")}
+	evil := PingerFiles{Name: "evil", Pubring: ring, Stats: testStats(time.Hour, "alpha 10 0")}
+	old := PingerFiles{Name: "old", Pubring: ring, Stats: testStats(7*time.Hour, "alpha 10 100"), OldStats: true}
+	if up := mergedStats(t, merge(2, good, evil, old)); up["alpha"] != 1000 {
+		t.Errorf("uptimes %v, want alpha 1000: the old stats guard the median", up)
+	}
+	if res := merge(2, evil, old); res.Stats != nil {
+		t.Errorf("old stats count towards the quorum:\n%s", res.Stats)
+	}
+}
+
+// TestStatsSameName checks that a second remailer with a name can't put the
+// first out of use with its bad uptime: the stats have only names.
+func TestStatsSameName(t *testing.T) {
+	for _, rows := range [][]string{{"alpha 10 100", "alpha 500 0"}, {"alpha 500 0", "alpha 10 100"}} {
+		_, got, err := readStats(bytes.NewReader(testStats(time.Hour, rows...)), "test", func(string, ...any) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].uptime != 1000 || got[0].latent != 10 {
+			t.Errorf("%q: rows %+v, want only the better one", rows, got)
+		}
+	}
+}
+
+// TestStatsUptimeExact checks that no uptime changes when stats are read,
+// merged and read again.
+func TestStatsUptimeExact(t *testing.T) {
+	ring := testPubring(alpha)
+	for want := range 1001 {
+		stats := testStats(time.Hour, fmt.Sprintf("alpha 10 %.1f", float64(want)/10))
+		res := merge(1, PingerFiles{Name: "a", Pubring: ring, Stats: stats})
+		if up := mergedStats(t, res); up["alpha"] != want {
+			t.Errorf("%.1f%% becomes %.1f%%", float64(want)/10, float64(up["alpha"])/10)
+		}
+	}
+	// Other pingers may write two decimals.
+	stats := bytes.Replace(testStats(time.Hour, "alpha 10 98.9"), []byte(" 98.9%"), []byte("98.95%"), 1)
+	if _, rows, err := readStats(bytes.NewReader(stats), "test", func(string, ...any) {}); err != nil || rows[0].uptime != 990 {
+		t.Errorf("98.95%% is read as %v, %v, want 99.0%%", rows, err)
+	}
+}
+
 // TestMergeLongOptions checks that a pinger with a very long Options column
 // can't get a remailer's merged line skipped as too long, which would take
 // the remailer out of the random choice.

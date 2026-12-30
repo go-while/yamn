@@ -2,6 +2,7 @@ package keymgr
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"slices"
@@ -15,6 +16,9 @@ type PingerFiles struct {
 	Name    string
 	Pubring []byte
 	Stats   []byte
+	// OldStats is set when the signature of Stats was good, but is too old
+	// now: they don't count towards the quorum, but still guard the median.
+	OldStats bool
 }
 
 // MergeResult is the outcome of merging several pingers' files.
@@ -58,6 +62,18 @@ type pingerStats struct {
 	generated time.Time
 	rows      map[string]statsRow
 	fresh     bool // at most stale_hours old
+	guard     bool // see PingerFiles.OldStats
+}
+
+// rank orders stats by how gladly they're used.
+func (ps pingerStats) rank() int {
+	switch {
+	case ps.fresh:
+		return 0
+	case !ps.guard:
+		return 1
+	}
+	return 2
 }
 
 // MergePingers cross-checks the keyrings and stats of several pingers and
@@ -71,8 +87,8 @@ type pingerStats struct {
 //
 // A remailer's stats must come from at least as many pingers as its key:
 // those whose mlist2.txt is no more than staleHours old, and older ones if
-// that's too few.  Stats dated in the future aren't used.  Each remailer
-// gets the median latency and uptime.
+// that's too few, but not OldStats.  Stats dated in the future aren't used.
+// Each remailer gets the median latency and uptime.
 //
 // pinned has the name pinned to each address (see PinStore.Names): a
 // remailer keeps its name when another entry with it has more votes.
@@ -102,8 +118,9 @@ func MergePingers(pingers []PingerFiles, quorum, staleHours int, useExpired bool
 // maxClockSkew is how far in the future a pinger's Generated time may be.
 const maxClockSkew = time.Hour
 
-// mergeStatsSources parses the pingers' stats and returns the usable ones,
-// newest first, marking those at most staleHours old as fresh.
+// mergeStatsSources parses the pingers' stats and returns the usable ones:
+// those at most staleHours old, older ones, and those that only guard the
+// median, each newest first.
 func mergeStatsSources(pingers []PingerFiles, staleHours int, now time.Time, res *MergeResult) []pingerStats {
 	var all []pingerStats
 	for _, p := range pingers {
@@ -126,18 +143,18 @@ func mergeStatsSources(pingers []PingerFiles, staleHours int, now time.Time, res
 			res.warn("%s: stats are dated in the future (%s); not used", p.Name, generated.UTC().Format(generatedFormat))
 			continue
 		}
-		ps := pingerStats{name: p.Name, generated: generated, rows: make(map[string]statsRow)}
-		ps.fresh = now.Sub(generated) <= time.Duration(staleHours)*time.Hour
+		ps := pingerStats{name: p.Name, generated: generated, rows: make(map[string]statsRow), guard: p.OldStats}
+		ps.fresh = !ps.guard && now.Sub(generated) <= time.Duration(staleHours)*time.Hour
 		for _, row := range rows {
 			ps.rows[row.name] = row
 		}
 		all = append(all, ps)
 	}
-	// Newest first: writeStats takes older ones only as far as needed.
+	// writeStats takes older ones only as far as needed.
 	slices.SortStableFunc(all, func(a, b pingerStats) int {
-		return b.generated.Compare(a.generated)
+		return cmp.Or(a.rank()-b.rank(), b.generated.Compare(a.generated))
 	})
-	if len(all) == 0 {
+	if len(all) == 0 || all[0].guard {
 		res.warn("no pinger has usable stats")
 	} else if !all[0].fresh {
 		res.warn("all pingers' stats are older than %d hours; using them anyway", staleHours)
@@ -367,12 +384,12 @@ func writePubring(keys []Remailer) []byte {
 }
 
 // writeStats formats the merged stats of keys as an mlist2.txt file.
-// stats must be sorted newest first.
+// stats must be sorted as mergeStatsSources does.
 //
-// A remailer gets stats only from at least quorum pingers.  All fresh ones
-// are used; if they're fewer than 2*quorum-1, older ones fill up to that,
-// newest first: then fewer than quorum of them can't move the median beyond
-// the values of the others.
+// A remailer gets stats only from at least quorum pingers, not counting those
+// that only guard the median.  All fresh ones are used; if they're fewer than
+// 2*quorum-1, others fill up to that: then fewer than quorum of them can't
+// move the median beyond the values of the others.
 //
 // The Options column is left empty.  yamn doesn't read it, and copied from
 // one pinger it could make a line too long for the reader.
@@ -383,6 +400,7 @@ func writeStats(keys []Remailer, stats []pingerStats, quorum int, now time.Time,
 	for _, k := range keys {
 		var lat, up []int
 		var from []string
+		count := 0
 		for _, ps := range stats {
 			row, ok := ps.rows[k.name]
 			if !ok || (!ps.fresh && len(lat) >= 2*quorum-1) {
@@ -391,9 +409,12 @@ func writeStats(keys []Remailer, stats []pingerStats, quorum int, now time.Time,
 			lat = append(lat, row.latent)
 			up = append(up, row.uptime)
 			from = append(from, ps.name)
+			if !ps.guard {
+				count++
+			}
 		}
-		if len(lat) < quorum {
-			res.note("%s: stats from %d pingers, %d needed; not used", k.name, len(lat), quorum)
+		if count < quorum {
+			res.note("%s: stats from %d pingers, %d needed; not used", k.name, count, quorum)
 			continue
 		}
 		for i, p := range from {

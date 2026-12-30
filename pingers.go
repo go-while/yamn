@@ -68,15 +68,23 @@ func refreshKeyring(force bool) {
 		fetch(p.Pubring, pubFile, keymgr.CheckPubring, keys)
 		fetch(p.Mlist2, statsFile, keymgr.CheckStats, keys)
 		pub, stats := readIfExists(pubFile), readIfExists(statsFile)
+		oldStats := false
 		if len(keys) > 0 {
 			now := time.Now()
 			pub = signedOnly(p.Name, pubFile, p.Pubring, pub, keys, now)
-			stats = signedOnly(p.Name, statsFile, p.Mlist2, stats, keys, now)
+			// Pingers sign their stats for a few hours only.  While one can't
+			// be reached, its last ones still keep another from moving the
+			// median alone.
+			oldStats = errors.Is(storedSignature(statsFile, p.Mlist2, stats, keys, now), errOldSignature)
+			if !oldStats {
+				stats = signedOnly(p.Name, statsFile, p.Mlist2, stats, keys, now)
+			}
 		}
 		files = append(files, keymgr.PingerFiles{
-			Name:    p.Name,
-			Pubring: pub,
-			Stats:   stats,
+			Name:     p.Name,
+			Pubring:  pub,
+			Stats:    stats,
+			OldStats: oldStats,
 		})
 	}
 	mergePingerFiles(files)
