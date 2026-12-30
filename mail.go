@@ -671,7 +671,7 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	if flag.Remailer {
 		// Each try has the same one, so that a mail2news gateway that gets a
 		// message twice, because its reply was lost, posts it once.
-		msg.Header["Message-Id"] = []string{poolMessageID(filename, message)}
+		msg.Header["Message-Id"] = []string{poolMessageID(filename)}
 	}
 	msg.Header["From"] = parseFrom(msg.Header)
 	sendTo := headToAddy(msg.Header, "To")
@@ -685,7 +685,7 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	// header is posted.  A mail whose recipients are all invalid isn't: it may
 	// be private.
 	if len(sendTo) == 0 && !mailed && cfg.News.Server != "" && msg.Header.Get("Newsgroups") != "" {
-		return postPoolMessage(filename, content, msg)
+		return postPoolMessage(filename, msg)
 	}
 	if len(sendTo) == 0 {
 		err = safeErrorf("%s: No email recipients found", filename)
