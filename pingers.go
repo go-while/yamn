@@ -91,7 +91,8 @@ func refreshKeyring(force bool) {
 }
 
 // usablePingers returns the configured pingers, without those whose name
-// is invalid or used twice.
+// is invalid or used twice, and those with the keyring of another: its votes
+// would count twice.
 func usablePingers(pingers []config.Pinger) (usable []config.Pinger) {
 	seen := make(map[string]bool)
 	for _, p := range pingers {
@@ -100,8 +101,10 @@ func usablePingers(pingers []config.Pinger) (usable []config.Pinger) {
 			log.Warnf("Ignoring pinger %q: names must be 1-32 letters, digits, - or _", p.Name)
 		case seen[p.Name]:
 			log.Warnf("Ignoring pinger %q: the name is used twice", p.Name)
+		case p.Pubring != "" && seen[p.Pubring]:
+			log.Warnf("Ignoring pinger %q: another one has the same pubring", p.Name)
 		default:
-			seen[p.Name] = true
+			seen[p.Name], seen[p.Pubring] = true, true
 			usable = append(usable, p)
 		}
 	}

@@ -208,10 +208,11 @@ func TestUsablePingers(t *testing.T) {
 		{Name: "mixmin"}, {Name: "victor-2"}, {Name: "a_b"},
 		{Name: ""}, {Name: "../x"}, {Name: "a/b"}, {Name: "a.b"}, {Name: "mixmin"},
 		{Name: "x123456789012345678901234567890123"},
+		{Name: "c", Pubring: "https://c.invalid/pubring.mix"}, {Name: "copy", Pubring: "https://c.invalid/pubring.mix"},
 	}) {
 		names = append(names, p.Name)
 	}
-	if fmt.Sprint(names) != "[mixmin victor-2 a_b]" {
+	if fmt.Sprint(names) != "[mixmin victor-2 a_b c]" {
 		t.Errorf("usable pingers: %v", names)
 	}
 }
