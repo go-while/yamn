@@ -196,9 +196,10 @@ mail:
     # Subject, Reply-To, In-Reply-To, References, Newsgroups, Followup-To,
     # MIME-Version, X-No-Archive, Content-*). The client applies the same list
     # to the messages it sends, unless --keep-headers is given, and also
-    # removes From and Reply-To (see --keep-from and --keep-reply-to) and
-    # Content-* headers other than Content-Type, Content-Transfer-Encoding
-    # and Content-Disposition.
+    # removes From, Reply-To, In-Reply-To and References (the last two not in
+    # news; see --keep-from, --keep-reply-to and --keep-references) and
+    # Content-* headers other than Content-Type, Content-Transfer-Encoding and
+    # Content-Disposition.
     allow_headers: []
     # Most recipients (To, Cc and Bcc, after the block list) an exit mails a
     # message to. A message with more is not delivered, nor one with over 64 kB

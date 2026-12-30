@@ -69,10 +69,10 @@ below.
 .B "--keep-headers"
 In client mode, send the message's headers as they are.  Without it, yamn
 removes headers that could identify you before encrypting the message: anything
-an exit wouldn't pass on anyway, plus Date, Message-ID, From, Reply-To and
-Content-* headers other than Content-Type, Content-Transfer-Encoding and
-Content-Disposition, and headers with a CR or NUL in them (an exit refuses
-those).  It
+an exit wouldn't pass on anyway, plus Date, Message-ID, From, Reply-To,
+In-Reply-To and References (these two not in news), Content-* headers other
+than Content-Type, Content-Transfer-Encoding and Content-Disposition, and
+headers with a CR or NUL in them (an exit refuses those).  It
 reports what it removed.  The exit writes its own From, so the message is
 still delivered with one.
 .TP
@@ -87,6 +87,13 @@ enabled delivers the address too.
 .B "--keep-reply-to"
 In client mode, send the message's Reply-To header.  Every exit delivers
 it unchanged, so use it only with an address that doesn't identify you.
+.TP
+.B "--keep-references"
+In client mode, send the message's In-Reply-To and References headers.  They
+have the Message-IDs of the mail you answer and of those before it, maybe of
+your own.  Whoever wrote that mail knows from its ID who got this copy.  A
+message with a Newsgroups header keeps both without this option: in news the
+IDs are public, and an answer isn't shown in its thread without them.
 .TP
 .B "-l, --chain=\fIrem1,rem2,rem3,..."
 Use the defined chain to route the message through the Yamn network.  Random

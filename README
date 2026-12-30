@@ -48,7 +48,8 @@ Send a single copy (the default is 2)
 yamn --mail --send --copies=1 msg.txt
 
 Keep all headers of the message (by default identifying headers such as
-User-Agent, Date and Message-ID are removed, and reported)
+User-Agent, Date, Message-ID and, except in news, References are removed, and
+reported)
 yamn --mail --send --keep-headers msg.txt
 
 Sign with a pseudonym in From, and keep a Reply-To address (both are

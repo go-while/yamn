@@ -152,6 +152,7 @@ func TestFoldLongHeader(t *testing.T) {
 	shortSubj := strings.Repeat("word ", 40) + "end"
 	noSpace := strings.Repeat("x", 1100)
 	cfg.Mail.AllowHeaders = []string{"X-No-Space"}
+	flag.KeepReferences = true
 
 	raw := "To: alice@example.invalid\n" +
 		"Subject: " + shortSubj + "\n" +

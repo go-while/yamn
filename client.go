@@ -99,11 +99,31 @@ func readMessage(r io.Reader, name string) []byte {
 		os.Exit(1)
 	}
 	if !flag.KeepHeaders {
-		removed := stripClientHeaders(msg.Header, flag.KeepFrom, flag.KeepReplyTo)
+		keepOptions := []struct {
+			kept    bool
+			name    string
+			headers []string
+		}{
+			{flag.KeepFrom, "--keep-from", []string{"From"}},
+			{flag.KeepReplyTo, "--keep-reply-to", []string{"Reply-To"}},
+			{flag.KeepReferences, "--keep-references", []string{"In-Reply-To", "References"}},
+		}
+		var keep, options []string
+		for _, o := range keepOptions {
+			if o.kept {
+				keep = append(keep, o.headers...)
+			}
+		}
+		removed := stripClientHeaders(msg.Header, keep...)
+		for _, o := range keepOptions {
+			if slices.ContainsFunc(o.headers, func(k string) bool { return slices.Contains(removed, k) }) {
+				options = append(options, o.name)
+			}
+		}
 		if len(removed) > 0 {
 			hint := "Use --keep-headers to send them"
-			if slices.Contains(removed, "From") || slices.Contains(removed, "Reply-To") {
-				hint += ", or --keep-from and --keep-reply-to for just those"
+			if len(options) > 0 {
+				hint += ", or " + strings.Join(options, ", ") + " for just those"
 			}
 			fmt.Fprintf(
 				clientOutput,
@@ -143,31 +163,36 @@ func hasRecipient(h mail.Header) bool {
 // the hidden recipients.  Of the Content-* headers it keeps those needed to
 // read the message; Content-Language, for example, shows the language of the
 // sender's mail program.  Date and Message-Id are removed: the exit sets its
-// own, and they can show the sender's time zone and host name.  From and
-// Reply-To are removed unless keepFrom or keepReplyTo is set: a mail program
-// fills them with the sender's name and address, and the exit writes its own
-// From if there's none.  Headers with a CR or NUL in them are always removed,
-// as an exit refuses the message.
-func stripClientHeaders(h mail.Header, keepFrom, keepReplyTo bool) (removed []string) {
+// own, and they can show the sender's time zone and host name.  Removed as
+// well, unless they are in keep: From and Reply-To, which a mail program fills
+// with the sender's name and address (the exit writes its own From if there's
+// none), and In-Reply-To and References.  Those have the Message-ID of the
+// mail that is answered, so its author knows who got that copy, and earlier
+// ones, maybe the sender's own.  In news they are public, and an answer isn't
+// shown in its thread without them, so a message with Newsgroups keeps them.
+// Headers with a CR or NUL in them are always removed, as an exit refuses the
+// message.
+func stripClientHeaders(h mail.Header, keep ...string) (removed []string) {
 	for k := badHeader(h); k != ""; k = badHeader(h) {
 		delete(h, k)
 		removed = append(removed, k+" (CR or NUL)")
 	}
 	extra := extraAllowedHeaders()
+	news := h.Get("Newsgroups") != ""
 	for k := range h {
-		var keep bool
+		var ok bool
 		switch k {
-		case "From":
-			keep = keepFrom
-		case "Reply-To":
-			keep = keepReplyTo
+		case "From", "Reply-To":
+			ok = slices.Contains(keep, k)
+		case "In-Reply-To", "References":
+			ok = news || slices.Contains(keep, k)
 		case "Bcc", "Content-Type", "Content-Transfer-Encoding", "Content-Disposition":
-			keep = true
+			ok = true
 		case "Date", "Message-Id":
 		default:
-			keep = exitHeaders[k] || extra[k]
+			ok = exitHeaders[k] || extra[k]
 		}
-		if !keep {
+		if !ok {
 			delete(h, k)
 			removed = append(removed, k)
 		}

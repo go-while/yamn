@@ -79,7 +79,7 @@ func TestStripClientHeadersBareCR(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Keep From and Reply-To, so only the CR and NUL removals are reported.
-	removed := stripClientHeaders(msg.Header, true, true)
+	removed := stripClientHeaders(msg.Header, "From", "Reply-To")
 	want := []string{"Content-X\x00 (CR or NUL)", "Reply-To (CR or NUL)", "Subject (CR or NUL)"}
 	if !slices.Equal(removed, want) {
 		t.Errorf("Removed: got %q, want %q", removed, want)

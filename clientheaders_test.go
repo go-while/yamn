@@ -19,6 +19,8 @@ const identifyingMessage = "From: John Smith <john@real.invalid>\n" +
 	"Message-ID: <123@johns-laptop.local>\n" +
 	"User-Agent: Leaky/1.0\n" +
 	"X-Mailer: Leaky\n" +
+	"In-Reply-To: <your-copy@list.invalid>\n" +
+	"References: <1@johns-laptop.real.invalid> <your-copy@list.invalid>\n" +
 	"Content-Type: text/plain\n" +
 	"Content-Language: de-DE\n" +
 	"\nThe body.\n"
@@ -29,8 +31,8 @@ func TestStripClientHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	removed := stripClientHeaders(msg.Header, false, false)
-	wantRemoved := []string{"Content-Language", "Date", "From", "Message-Id", "Reply-To", "User-Agent", "X-Mailer"}
+	removed := stripClientHeaders(msg.Header)
+	wantRemoved := []string{"Content-Language", "Date", "From", "In-Reply-To", "Message-Id", "References", "Reply-To", "User-Agent", "X-Mailer"}
 	if !slices.Equal(removed, wantRemoved) {
 		t.Errorf("Removed: got %q, want %q", removed, wantRemoved)
 	}
@@ -50,23 +52,23 @@ func TestStripClientHeaders(t *testing.T) {
 func TestStripClientHeadersKeepFrom(t *testing.T) {
 	setupTestConfig(t)
 	for _, tc := range []struct {
-		keepFrom, keepReplyTo bool
-		from, replyTo         string
+		keep          []string
+		from, replyTo string
 	}{
-		{true, false, "John Smith <john@real.invalid>", ""},
-		{false, true, "", "john@real.invalid"},
-		{true, true, "John Smith <john@real.invalid>", "john@real.invalid"},
+		{[]string{"From"}, "John Smith <john@real.invalid>", ""},
+		{[]string{"Reply-To"}, "", "john@real.invalid"},
+		{[]string{"From", "Reply-To"}, "John Smith <john@real.invalid>", "john@real.invalid"},
 	} {
 		msg, err := mail.ReadMessage(strings.NewReader(identifyingMessage))
 		if err != nil {
 			t.Fatal(err)
 		}
-		removed := stripClientHeaders(msg.Header, tc.keepFrom, tc.keepReplyTo)
+		removed := stripClientHeaders(msg.Header, tc.keep...)
 		if got := msg.Header.Get("From"); got != tc.from {
-			t.Errorf("keepFrom=%v: From got %q, want %q", tc.keepFrom, got, tc.from)
+			t.Errorf("keep %q: From got %q, want %q", tc.keep, got, tc.from)
 		}
 		if got := msg.Header.Get("Reply-To"); got != tc.replyTo {
-			t.Errorf("keepReplyTo=%v: Reply-To got %q, want %q", tc.keepReplyTo, got, tc.replyTo)
+			t.Errorf("keep %q: Reply-To got %q, want %q", tc.keep, got, tc.replyTo)
 		}
 		if !slices.Contains(removed, "User-Agent") {
 			t.Errorf("User-Agent should still be removed, removed %q", removed)
@@ -116,7 +118,7 @@ func TestMixprepStripsHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Delivered message doesn't parse: %s", err)
 	}
-	for _, h := range []string{"User-Agent", "X-Mailer", "Date", "Message-Id", "From", "Reply-To", "Content-Language"} {
+	for _, h := range []string{"User-Agent", "X-Mailer", "Date", "Message-Id", "From", "Reply-To", "In-Reply-To", "References", "Content-Language"} {
 		if v := msg.Header.Get(h); v != "" {
 			t.Errorf("%s should have been removed by the client, got %q", h, v)
 		}
@@ -135,7 +137,7 @@ func TestMixprepStripsHeaders(t *testing.T) {
 	if !bytes.Contains(delivered, []byte("The body.")) {
 		t.Error("Body missing from the message the exit received")
 	}
-	for _, want := range []string{"From", "Reply-To", "User-Agent", "--keep-headers", "--keep-from", "--keep-reply-to"} {
+	for _, want := range []string{"From", "Reply-To", "User-Agent", "--keep-headers", "--keep-from", "--keep-reply-to", "--keep-references"} {
 		if !strings.Contains(notices, want) {
 			t.Errorf("The client's notice should mention %q, got %q", want, notices)
 		}
@@ -257,5 +259,37 @@ func TestMixprepStdinStripsHeaders(t *testing.T) {
 	files := poolFiles(t, deliverPool(t, clientPool, exit, true), "m")
 	if len(files) != 1 || bytes.Contains(files[0], []byte("User-Agent")) {
 		t.Fatalf("Expected 1 delivered message without User-Agent, got %d messages", len(files))
+	}
+}
+
+// TestClientKeepsReferences checks when the IDs of the answered mail are
+// sent: in news, where they are public, and with --keep-references.
+func TestClientKeepsReferences(t *testing.T) {
+	const reply = "To: gateway@example.invalid\nSubject: Re: x\nReferences: <1@a> <2@b>\nIn-Reply-To: <2@b>\n"
+	for _, tc := range []struct {
+		message string
+		keep    bool
+		want    string
+	}{
+		{reply, false, ""},
+		{reply, true, "<1@a> <2@b><2@b>"},
+		{reply + "Newsgroups: alt.test\nX-Mailer: x\n", false, "<1@a> <2@b><2@b>"},
+	} {
+		setupTestConfig(t)
+		flag.KeepReferences = tc.keep
+		notices := new(bytes.Buffer)
+		oldOutput := clientOutput
+		clientOutput = notices
+		msg, err := mail.ReadMessage(bytes.NewReader(readMessage(strings.NewReader(tc.message+"\nbody\n"), "stdin")))
+		clientOutput = oldOutput
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := msg.Header.Get("References") + msg.Header.Get("In-Reply-To"); got != tc.want {
+			t.Errorf("keep %v: %q is sent for %q, want %q", tc.keep, got, tc.message, tc.want)
+		}
+		if told := strings.Contains(notices.String(), "--keep-references"); told != (tc.want == "") {
+			t.Errorf("keep %v: notice %q", tc.keep, notices)
+		}
 	}
 }
