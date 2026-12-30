@@ -69,8 +69,10 @@ below.
 .B "--keep-headers"
 In client mode, send the message's headers as they are.  Without it, yamn
 removes headers that could identify you before encrypting the message: anything
-an exit wouldn't pass on anyway, plus Date, Message-ID, From and Reply-To,
-and headers with a CR or NUL in them (an exit refuses those).  It
+an exit wouldn't pass on anyway, plus Date, Message-ID, From, Reply-To and
+Content-* headers other than Content-Type, Content-Transfer-Encoding and
+Content-Disposition, and headers with a CR or NUL in them (an exit refuses
+those).  It
 reports what it removed.  The exit writes its own From, so the message is
 still delivered with one.
 .TP
@@ -225,7 +227,12 @@ on the first,
 on the second.
 .TP
 .B "-t, --to=\fIuser@host"
-Specify a recipient for the message.  If this option isn't defined, the recipient
+Specify a recipient for the message, like the
+.I recipient
+argument.  It replaces the message's To header, and Cc and Bcc are removed
+unless
+.B --keep-headers
+is given.  If this option isn't defined, the recipient
 is expected to be included in the message itself.
 .TP
 .B "-V, --version"

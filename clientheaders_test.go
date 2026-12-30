@@ -20,6 +20,7 @@ const identifyingMessage = "From: John Smith <john@real.invalid>\n" +
 	"User-Agent: Leaky/1.0\n" +
 	"X-Mailer: Leaky\n" +
 	"Content-Type: text/plain\n" +
+	"Content-Language: de-DE\n" +
 	"\nThe body.\n"
 
 func TestStripClientHeaders(t *testing.T) {
@@ -29,7 +30,7 @@ func TestStripClientHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	removed := stripClientHeaders(msg.Header, false, false)
-	wantRemoved := []string{"Date", "From", "Message-Id", "Reply-To", "User-Agent", "X-Mailer"}
+	wantRemoved := []string{"Content-Language", "Date", "From", "Message-Id", "Reply-To", "User-Agent", "X-Mailer"}
 	if !slices.Equal(removed, wantRemoved) {
 		t.Errorf("Removed: got %q, want %q", removed, wantRemoved)
 	}
@@ -115,7 +116,7 @@ func TestMixprepStripsHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Delivered message doesn't parse: %s", err)
 	}
-	for _, h := range []string{"User-Agent", "X-Mailer", "Date", "Message-Id", "From", "Reply-To"} {
+	for _, h := range []string{"User-Agent", "X-Mailer", "Date", "Message-Id", "From", "Reply-To", "Content-Language"} {
 		if v := msg.Header.Get(h); v != "" {
 			t.Errorf("%s should have been removed by the client, got %q", h, v)
 		}
@@ -193,6 +194,37 @@ func TestReadMessageStdin(t *testing.T) {
 	}
 	if msg.Header.Get("User-Agent") != "" {
 		t.Error("User-Agent should be removed from stdin messages too")
+	}
+}
+
+// TestReadMessageGivenRecipient checks that a message with a recipient on the
+// command line only goes there, not to the Cc and Bcc addresses in it, and
+// keeps the Newsgroups header a mail2news gateway needs.
+func TestReadMessageGivenRecipient(t *testing.T) {
+	setupTestConfig(t)
+	flag.To = "carol@example.invalid"
+	notices := new(bytes.Buffer)
+	oldOutput := clientOutput
+	clientOutput = notices
+	t.Cleanup(func() { clientOutput = oldOutput })
+	const message = "To: alice@example.invalid\nCc: bob@example.invalid\n" +
+		"Bcc: me@real.invalid\nNewsgroups: alt.test\n\nbody\n"
+	for keep, want := range map[bool]string{false: "", true: "bob@example.invalid me@real.invalid"} {
+		flag.KeepHeaders = keep
+		notices.Reset()
+		msg, err := mail.ReadMessage(bytes.NewReader(readMessage(strings.NewReader(message), "stdin")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.TrimSpace(msg.Header.Get("Cc") + " " + msg.Header.Get("Bcc")); got != want {
+			t.Errorf("keep-headers=%v: Cc and Bcc are %q, want %q", keep, got, want)
+		}
+		if to, ng := msg.Header.Get("To"), msg.Header.Get("Newsgroups"); to != "carol@example.invalid" || ng != "alt.test" {
+			t.Errorf("keep-headers=%v: To %q, Newsgroups %q", keep, to, ng)
+		}
+		if told := strings.Contains(notices.String(), "Cc, Bcc. To send to them too, name all recipients in the message"); told == keep {
+			t.Errorf("keep-headers=%v: notices %q", keep, notices)
+		}
 	}
 }
 

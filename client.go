@@ -64,6 +64,23 @@ func readMessage(r io.Reader, name string) []byte {
 				flag.To,
 			)
 		}
+		// The message goes to the address given, not also to those a saved
+		// mail or a template has.  Newsgroups stays: a mail2news gateway
+		// reads it, and an exit posts nothing that has a mail address.
+		var removed []string
+		for _, k := range []string{"Cc", "Bcc"} {
+			if _, ok := msg.Header[k]; ok && !flag.KeepHeaders {
+				delete(msg.Header, k)
+				removed = append(removed, k)
+			}
+		}
+		if len(removed) > 0 {
+			fmt.Fprintf(
+				clientOutput,
+				"Removed from the message, as you gave its recipient: %s. To send to them too, name all recipients in the message only.\n",
+				strings.Join(removed, ", "),
+			)
+		}
 	}
 	if flag.Subject != "" {
 		msg.Header["Subject"] = []string{flag.Subject}
@@ -116,7 +133,9 @@ func hasRecipient(h mail.Header) bool {
 // stripClientHeaders removes headers that could identify the sender before a
 // message is encoded, and returns what it removed.  It keeps the headers an
 // exit passes on (see headerAllowed) plus Bcc, which the exit needs to find
-// the hidden recipients.  Date and Message-Id are removed: the exit sets its
+// the hidden recipients.  Of the Content-* headers it keeps those needed to
+// read the message; Content-Language, for example, shows the language of the
+// sender's mail program.  Date and Message-Id are removed: the exit sets its
 // own, and they can show the sender's time zone and host name.  From and
 // Reply-To are removed unless keepFrom or keepReplyTo is set: a mail program
 // fills them with the sender's name and address, and the exit writes its own
@@ -135,8 +154,11 @@ func stripClientHeaders(h mail.Header, keepFrom, keepReplyTo bool) (removed []st
 			keep = keepFrom
 		case "Reply-To":
 			keep = keepReplyTo
+		case "Bcc", "Content-Type", "Content-Transfer-Encoding", "Content-Disposition":
+			keep = true
+		case "Date", "Message-Id":
 		default:
-			keep = k == "Bcc" || (headerAllowed(k, extra) && k != "Date" && k != "Message-Id")
+			keep = exitHeaders[k] || extra[k]
 		}
 		if !keep {
 			delete(h, k)
