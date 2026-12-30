@@ -187,6 +187,40 @@ func TestEnsureKeyAdvertised(t *testing.T) {
 	}
 }
 
+// TestHourlyKeyCheck checks that the next key is made when it's time, not at
+// midnight only, and that the check comes again if that failed.
+func TestHourlyKeyCheck(t *testing.T) {
+	setupTestConfig(t)
+	s := newTestSecring()
+	pub, sec := eccGenerate()
+	first := s.Insert(pub, sec)
+	s.WriteSecret(first)
+	s.WritePublic(pub, first)
+	hourlyKeyCheck(s)
+	if s.Count() != 1 {
+		t.Fatal("a new key though the first one is good")
+	}
+	// As if key.txt had another key, or an old one.
+	if err := os.WriteFile(cfg.Files.Pubkey, []byte("nothing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blocked := cfg.Files.Pubkey + ".tmp"
+	if err := os.MkdirAll(filepath.Join(blocked, "x"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	hourlyKeyCheck(s)
+	if _, err := s.CheckAdvertised(); err == nil {
+		t.Fatal("key.txt was written")
+	}
+	if err := os.RemoveAll(blocked); err != nil {
+		t.Fatal(err)
+	}
+	hourlyKeyCheck(s)
+	if id, err := s.CheckAdvertised(); err != nil || id == first {
+		t.Errorf("advertising %s (error %v), want a new key", id, err)
+	}
+}
+
 // TestDiskErrorAtMidnight checks that a remailer that can't write its key
 // files at midnight goes on with those it has.
 func TestDiskErrorAtMidnight(t *testing.T) {

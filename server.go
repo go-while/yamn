@@ -184,6 +184,7 @@ func loopServer() (err error) {
 		if time.Since(hourly) > time.Hour {
 			log.Trace("Performing hourly events")
 			updateKeyring()
+			hourlyKeyCheck(secret)
 			checkPublishedKeys(secret, time.Now())
 			// Report throughput
 			stats.report()
@@ -338,6 +339,15 @@ func ensureKey(secret *keymgr.Secring) bool {
 		return true
 	}
 	return false
+}
+
+// hourlyKeyCheck makes the next key as soon as the current one has 48 hours
+// left.  Midnight is too late for that where it comes shortly before midnight
+// UTC, when keys change: in the Central European winter, 25 hours were left.
+func hourlyKeyCheck(secret *keymgr.Secring) {
+	if _, err := secret.CheckAdvertised(); err != nil {
+		maintain("The key check", func() { ensureKey(secret) })
+	}
 }
 
 // startupKeys makes sure key.txt advertises a usable key with the current
