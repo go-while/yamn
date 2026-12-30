@@ -141,7 +141,7 @@ mail:
     # the machine can see a command's arguments: if there are any, use sendmail
     # above with smtp_relay localhost instead.
     pipe: ""
-    # Write outbound mail to files in the pool instead of sending it (testing).
+    # Write outbound mail and news to files in the pool instead of sending it (testing).
     # Overrides all other delivery options.
     outfile: false
     # Use STARTTLS. The configured relay's certificate is always verified, and

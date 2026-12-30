@@ -136,6 +136,21 @@ func TestNewsPost(t *testing.T) {
 	if strings.Contains(<-got, ids[0]) {
 		t.Error("the same text in another pool file needs its own Message-ID")
 	}
+	cfg.Mail.Outfile = true
+	if err := os.MkdirAll(cfg.Files.Pooldir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if del, err := postFileAs(t, "m3", msg); err != nil || !del {
+		t.Fatalf("outfile: del=%v err=%v", del, err)
+	}
+	if files := poolFiles(t, cfg.Files.Pooldir, "outfile-"); len(files) != 1 || !strings.Contains(string(files[0]), "Newsgroups: ") {
+		t.Errorf("outfile: %q", files)
+	}
+	select {
+	case <-got:
+		t.Error("mail.outfile is on, and the article was posted")
+	default:
+	}
 }
 
 func TestNewsRefused(t *testing.T) {

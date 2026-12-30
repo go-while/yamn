@@ -140,6 +140,13 @@ func postPoolMessage(filename string, msg *mail.Message) (delFlag bool, err erro
 	if limit := cfg.News.MaxSize * 1024; limit > 0 && size > limit {
 		return true, safeErrorf("%s: not posting: the article exceeds news.max_size of %d kB", filename, cfg.News.MaxSize)
 	}
+	if cfg.Mail.Outfile {
+		// A test: nothing leaves this machine.
+		if _, err := writePoolFile("outfile-", article); err != nil {
+			return false, safeErrorf("%s: not posting: %w", filename, err)
+		}
+		return true, nil
+	}
 	day, ok, err := newsCountAdd("", 1)
 	if err != nil {
 		return false, safeErrorf("%s: not posting: %w", filename, err)
