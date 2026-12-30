@@ -244,12 +244,14 @@ func (s *PinStore) nameOwner(name, addr string) *Pin {
 
 // findHeld returns the held change that ref stands for: its key ID, or a
 // remailer's name or address.  It's an error if several match, refused ones
-// included, as the others may be someone else's.
+// included, as the others may be someone else's.  What looks like a key ID is
+// never taken for a name: a remailer can be listed under another one's key ID.
 func (s *PinStore) findHeld(ref string) (*HeldChange, error) {
 	var found []*HeldChange
 	var list []string
+	isKeyid := len(ref) == 32 && strings.Trim(ref, "0123456789abcdef") == ""
 	for _, h := range s.Held {
-		if ref == h.Keyid || ref == h.Name || ref == h.Address {
+		if ref == h.Keyid || !isKeyid && (ref == h.Name || ref == h.Address) {
 			found = append(found, h)
 			list = append(list, fmt.Sprintf("%s (%s) with key %s", h.Name, h.Address, h.Keyid))
 		}

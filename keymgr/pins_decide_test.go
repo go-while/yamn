@@ -173,6 +173,26 @@ func TestPinAcceptNamesOne(t *testing.T) {
 	}
 }
 
+// TestPinAcceptKeyidOnly checks that a key ID which isn't held doesn't accept a
+// remailer that is listed with it as its name.
+func TestPinAcceptKeyidOnly(t *testing.T) {
+	pi := newPinImport(t)
+	renamed := pi.alpha
+	renamed.name, renamed.seed = pi.forged.keyid(), 47
+	pi.load(pi.alpha)
+	pi.load(renamed)
+	err := pi.pins(0, func(s *PinStore) error {
+		if len(s.Held) != 1 {
+			t.Fatalf("%d changes are held, want the new name", len(s.Held))
+		}
+		_, err := s.Accept(pi.forged.keyid(), time.Now())
+		return err
+	})
+	if err == nil {
+		t.Error("the change was accepted by a name that looks like a key ID")
+	}
+}
+
 // TestPinAcceptTwoMoves checks that a remailer is in use after two changes of
 // its address were accepted one after the other.  With the same key, only
 // the address says which one is meant.
