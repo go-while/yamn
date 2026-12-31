@@ -184,6 +184,7 @@ func TestEnsureKeyAdvertised(t *testing.T) {
 		}
 	}
 }
+
 // TestHourlyKeyCheck checks that the next key is made when it's time, not at
 // midnight only.
 func TestHourlyKeyCheck(t *testing.T) {

@@ -102,6 +102,7 @@ func TestImportDamagedSend(t *testing.T) {
 		t.Errorf("%d mails in the pool and %d sent, want 0 and 1\n%s", len(m), len(sent), out)
 	}
 }
+
 // TestReadMailStartFailed checks that -R has the MTA keep the mail, and not
 // return it, while yamn can't start.
 func TestReadMailStartFailed(t *testing.T) {

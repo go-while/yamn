@@ -244,6 +244,7 @@ func reopenOnHangup() {
 		}
 	}()
 }
+
 // openLogFile opens the log file for appending.  A new one is only readable
 // by its owner: logs can show when mail was sent and to which remailer.
 func openLogFile(name string) (*os.File, error) {
