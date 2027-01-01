@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"net/mail"
 	"os"
 	"path"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +26,9 @@ import (
 )
 
 // serverPoolOutboundSend is intended to be run concurrently with the server
-// daemon.  It sends messages from the pool at timed intervals.
+// daemon.  It sends messages from the pool at timed intervals until the
+// daemon stops, and holds the pool lock all that time: a flush by another
+// process between two batches would undo the mixing.
 func serverPoolOutboundSend() {
 	if cfg.Pool.Loop < 120 {
 		log.Warnf(
@@ -34,18 +39,35 @@ func serverPoolOutboundSend() {
 		cfg.Pool.Loop = 120
 	}
 	sleepFor := time.Duration(cfg.Pool.Loop) * time.Second
-	for {
-		sendPoolBatch()
-		time.Sleep(sleepFor)
+	unlock, err := lockPool()
+	for err != nil {
+		log.Infof("Not sending from the pool yet: %s", err)
+		rest(10 * time.Second)
+		if stopping() {
+			return
+		}
+		unlock, err = lockPool()
 	}
+	defer unlock()
+	// Mail servers that don't answer hold up the retries, but not the mix.
+	var wg sync.WaitGroup
+	for _, send := range []func(){sendMix, sendUnmixed} {
+		wg.Go(func() {
+			for !stopping() {
+				send()
+				rest(sleepFor)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // errPoolLocked is returned by lockPool when another process is sending
 // from the pool.
 var errPoolLocked = errors.New("another yamn process is sending from the pool")
 
-// sendPoolBatch sends one binomial mix batch from the pool, unless another
-// process holds the pool lock.
+// sendPoolBatch is a single run's sending: one binomial mix batch, the
+// retries and the replies, unless another process holds the pool lock.
 func sendPoolBatch() {
 	unlock, err := lockPool()
 	if err != nil {
@@ -53,38 +75,180 @@ func sendPoolBatch() {
 		return
 	}
 	defer unlock()
-	// Read dynamic mix of outbound files from the Pool
-	// filenames = dynamicMix()
-	// Read binomialMix of outbound files from the Pool
-	filenames := binomialMix()
-	// remailer-* replies aren't anonymous, so they aren't mixed.  At most
-	// maxRepliesPerBatch go with a batch: their From can be forged to name
-	// mail servers that never answer, and the batch waits for them.
+	var wg sync.WaitGroup
+	wg.Go(sendUnmixed)
+	sendMix()
+	wg.Wait()
+}
+
+// sendMix sends one binomial mix batch from the pool.
+func sendMix() {
+	sendPoolFiles(binomialMix(), 0)
+}
+
+// sendUnmixed sends what isn't part of the mix: the retries that are due and
+// remailer-* replies, which aren't anonymous.  At most maxRepliesPerBatch
+// replies go at a time: their From can be forged to name mail servers that
+// never answer.
+func sendUnmixed() {
 	replies, _ := readDir(cfg.Files.Pooldir, "r")
 	if len(replies) > maxRepliesPerBatch {
 		replies = replies[:maxRepliesPerBatch]
 	}
-	sendPoolFiles(append(filenames, replies...))
+	var wg sync.WaitGroup
+	wg.Go(func() { sendPoolFiles(replies, 0) })
+	// Start no retry later than this, so that newer ones get their turn.
+	sendPoolFiles(dueRetries(), smtpTimeout)
+	wg.Wait()
 }
 
-// maxRepliesPerBatch is how many remailer-* replies a pool batch sends.
-// Below poolWorkers, so they run side by side and hold up a batch for one
-// smtpTimeout at most; the rest wait for the next batches.
-const maxRepliesPerBatch = 2
+// maxRepliesPerBatch is how many remailer-* replies are sent at a time.
+// They run side by side and take one smtpTimeout at most; the rest wait for
+// the next time.  At this rate those of a whole day (maxReplies) get through.
+const maxRepliesPerBatch = 8
 
-// poolWorkers is how many pool files are sent at the same time.  A mail
-// server that is slow or never answers holds up one worker for up to
-// smtpTimeout, while the others carry on.
-const poolWorkers = 4
+// A message whose delivery fails for now leaves the mix: its file is renamed
+// from "m<random>" to "d<failures>-<random>".  It's no cover for the others,
+// as its sender may know it from its recipient, and tried with every batch, a
+// few messages to servers that never answer would hold up all mail until they
+// expire.  The next tries follow retryWait, twice and then four times that
+// after the last one, which is the file's modification time, and lateWait
+// after maxFailures: anyone can name servers for an exit to bother.
+const (
+	retryWait   = 15 * time.Minute
+	lateWait    = 4 * time.Hour
+	maxFailures = 9 // counted no further
+)
+
+// putOff renames the pool file after a failed delivery.
+func putOff(filename string) {
+	failures, _ := splitPoolName(filename)
+	retryAs(filename, min(failures+1, maxFailures))
+}
+
+// retryAs makes a pool file a retry, from now on, with that many failures.
+func retryAs(filename string, failures int) {
+	_, random := splitPoolName(filename)
+	old := path.Join(cfg.Files.Pooldir, filename)
+	name := path.Join(cfg.Files.Pooldir, fmt.Sprintf("d%d-%s", failures, random))
+	now := time.Now()
+	err := os.Rename(old, name)
+	if err == nil {
+		err = os.Chtimes(name, now, now)
+	}
+	if err != nil {
+		log.Warnf("%s: putting off its delivery failed: %s", filename, err)
+	}
+}
+
+// splitPoolName splits the name of an outbound pool file into the number of
+// failed deliveries (up to maxFailures) and its random part, which stays the
+// same.
+func splitPoolName(filename string) (failures int, random string) {
+	n, rest, ok := strings.Cut(filename, "-")
+	if !ok || !strings.HasPrefix(n, "d") {
+		return 0, strings.TrimPrefix(filename, "m")
+	}
+	failures, _ = strconv.Atoi(n[1:])
+	return failures, rest
+}
+
+// At most this much mail waits for another try.  Anyone can send mail to
+// servers that never answer, and a full disk stops the remailer.
+const (
+	maxRetryFiles = 100000
+	maxRetryBytes = 1 << 30
+)
+
+// retryFile is a message that waits for another try.
+type retryFile struct {
+	name     string
+	failures int
+	last     time.Time // when it was tried last
+}
+
+// retryFiles returns the messages that wait for another try, those with the
+// fewest failures first.  Over the limits it deletes those with the most.
+func retryFiles() (files []retryFile) {
+	names, err := readDir(cfg.Files.Pooldir, "d")
+	if err != nil {
+		log.Warnf("Unable to access pool: %s", err)
+		return
+	}
+	var size int64
+	deleted := 0
+	for i, name := range names { // sorted, and they start with the failures
+		fi, err := os.Stat(path.Join(cfg.Files.Pooldir, name))
+		if err != nil {
+			continue
+		}
+		if size += fi.Size(); i >= maxRetryFiles || size > maxRetryBytes {
+			poolDelete(name)
+			deleted++
+			continue
+		}
+		failures, _ := splitPoolName(name)
+		files = append(files, retryFile{name, failures, fi.ModTime()})
+	}
+	if deleted > 0 {
+		log.Warnf("Deleted %d messages that couldn't be delivered, those with the most failed tries, "+
+			"to keep at most %d and %d MB", deleted, maxRetryFiles, maxRetryBytes>>20)
+	}
+	return
+}
+
+// dueRetries returns the pool files whose next try is due: those with the
+// fewest failures first, and among them the one tried last the longest ago,
+// so that each gets its turn when there are more than can be tried.
+func dueRetries() (due []string) {
+	files := retryFiles()
+	slices.SortFunc(files, func(a, b retryFile) int {
+		return cmp.Or(cmp.Compare(a.failures, b.failures), a.last.Compare(b.last))
+	})
+	for _, f := range files {
+		wait := retryWait << min(max(f.failures-1, 0), 2)
+		if f.failures >= maxFailures {
+			wait = lateWait
+		}
+		// A time in the future is from a clock that was wrong.
+		if age := time.Since(f.last); age >= wait || age < 0 {
+			due = append(due, f.name)
+		}
+	}
+	return
+}
+
+// poolWorkers returns how many pool files are sent at the same time.  Mail
+// servers that are slow or never answer hold up one of them each, for a
+// minute or two at the first attempt and up to smtpTimeout later, while the
+// others carry on.  There are more where the senders choose the servers, with
+// direct MX delivery and for .onion hosts, than for the one relay.
+func poolWorkers() int {
+	switch {
+	case cfg.Mail.Outfile || strings.TrimSpace(cfg.Mail.Pipe) != "":
+		return 4
+	case usesSMTPRelay() && !onionDelivery():
+		return 4
+	}
+	return 20
+}
 
 // sendPoolFiles sends the given pool files, poolWorkers at a time, and
-// returns when all are done.  Names starting with "r" are remailer-*
-// replies, the others outbound messages.
-func sendPoolFiles(filenames []string) {
-	sem := make(chan struct{}, poolWorkers)
+// returns when all are done.  After limit, unless that's 0, it starts no
+// other.  Names starting with "r" are remailer-* replies, the others outbound
+// messages.
+func sendPoolFiles(filenames []string, limit time.Duration) {
+	start := time.Now()
+	sem := make(chan struct{}, poolWorkers())
 	var wg sync.WaitGroup
 	for _, filename := range filenames {
-		sem <- struct{}{}
+		select {
+		case sem <- struct{}{}:
+		case <-stopCtx.Done():
+		}
+		if stopping() || limit > 0 && time.Since(start) >= limit {
+			break
+		}
 		wg.Add(1)
 		go func() {
 			defer func() {
@@ -93,8 +257,8 @@ func sendPoolFiles(filenames []string) {
 			}()
 			if strings.HasPrefix(filename, "r") {
 				sendReplyFile(filename)
-			} else {
-				emailPoolFile(filename)
+			} else if emailPoolFile(filename) {
+				putOff(filename)
 			}
 		}()
 	}
@@ -142,21 +306,28 @@ func sendReplyFile(filename string) {
 	}
 }
 
+// poolLockWait is how long a flush waits for another process that sends from
+// the pool.  Tests shorten it.
+var poolLockWait = time.Minute
+
 // poolOutboundSend flushes the outbound pool.  This should only be performed
 // on clients, where all messages should be sent instantly after creation.
-func poolOutboundSend() {
-	var err error
+func poolOutboundSend() (err error) {
 	if cfg.Remailer.Daemon || flag.Daemon {
-		// This should never happen.  If the server is started as a
-		// daemon, the serverPoolOutboundSend process is initiated and
-		// runs in an endless loop.  This function would conflict with
-		// it.
-		err = errors.New("cannot flush pool when running as a daemon")
-		panic(err)
+		// Flushing the pool would undo the daemon's mixing.
+		log.Warn("Not flushing the pool: this is a daemon's configuration " +
+			"(remailer.daemon or --daemon), and the daemon sends the pool")
+		return
 	}
 	unlock, err := lockPool()
+	// Two clients can be sending at the same time, and the first may have read
+	// the list of files before the second one's message came in.
+	for end := time.Now().Add(poolLockWait); errors.Is(err, errPoolLocked) && time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+		unlock, err = lockPool()
+	}
 	if err != nil {
-		log.Warnf("Not flushing the pool: %s", err)
+		log.Warnf("Not flushing the pool, its mails wait for the next --send: %s", err)
 		return
 	}
 	defer unlock()
@@ -170,15 +341,35 @@ func poolOutboundSend() {
 	if flag.Remailer {
 		// During normal operation, the pool shouldn't be flushed.
 		log.Warn("Flushing outbound remailer pool")
+	} else {
+		cfg.Pool.MaxAge = min(cfg.Pool.MaxAge, clientMaxAge)
+	}
+	for _, f := range retryFiles() {
+		filenames = append(filenames, f.name)
 	}
 	replies, _ := readDir(cfg.Files.Pooldir, "r")
-	sendPoolFiles(append(filenames, replies...))
+	sendPoolFiles(append(filenames, replies...), 0)
+	return
 }
 
-// emailPoolFile tries to email a given file from the Pool.  If conditions are
-// met, the file is then deleted.
-func emailPoolFile(filename string) {
+// clientMaxAge is how many days a client's packets can wait for --send.
+// Remailers refuse them after 14 (remailer.max_age), and the dates in a packet
+// are up to 3 days older than the packet.
+const clientMaxAge = 11
+
+// emailPoolFile tries to email a given file from the Pool.  The file is then
+// deleted, unless it has to be tried again.  It reports whether that's to be
+// put off: a stop is no failure, but a message that has left in part doesn't
+// belong in the mix any more.
+func emailPoolFile(filename string) (failed bool) {
 	delFlag, err := mailPoolFile(path.Join(cfg.Files.Pooldir, filename))
+	if errors.Is(err, errNewsLimit) {
+		// Not a failure.  With ever longer waits, an article that has waited for
+		// days would come after all those that are new when the next day begins.
+		log.Debugf("%s: %s", filename, err)
+		retryAs(filename, 1)
+		return false
+	}
 	if err != nil {
 		state := "kept for a retry"
 		if delFlag {
@@ -190,11 +381,15 @@ func emailPoolFile(filename string) {
 			// If delFlag is true, we delete the file, even though
 			// mailing failed.
 			poolDelete(filename)
+			stats.outDropped.Add(1)
 		}
-	} else {
-		stats.outMail.Add(1)
-		poolDelete(filename)
+		var pe *pendingError
+		partly := errors.As(err, &pe) && pe.todo < pe.total
+		return !delFlag && (partly || !stopping())
 	}
+	stats.outMail.Add(1)
+	poolDelete(filename)
+	return false
 }
 
 // getBatchSize takes a Pool size and returns a corresponding batch size.  This
@@ -215,8 +410,10 @@ func getBatchSize(poolSize int) int {
 	return min(sendable, maxSend)
 }
 
-// binomialMix returns a batched subset of Pool files to send using a
-// Probability B/P method of selecting each file.
+// binomialMix returns a subset of pool files to send: it considers
+// getBatchSize(poolSize) random files (up to pool.rate percent of the pool)
+// and sends each with probability batchSize/poolSize, so with rate 65 about
+// 42 percent of a large pool leave per batch, and fewer of a small one.
 func binomialMix() (batch []string) {
 	poolFiles, err := readDir(cfg.Files.Pooldir, "m")
 	if err != nil {
@@ -320,9 +517,13 @@ func processMail(secret *keymgr.Secring) (err error) {
 		newMsgs,
 		cfg.Files.Maildir,
 	)
-	// Increment inbound Email counter
-	stats.inMail.Add(int64(newMsgs))
+	rejected := false
 	for _, key := range keys {
+		if stopping() {
+			break
+		}
+		// Increment inbound Email counter
+		stats.inMail.Add(1)
 		head, msg, rejectReason, rerr := readMaildirEntry(dir, key)
 		if rejectReason != "" {
 			if rejectReason == "not a yamn message" {
@@ -331,6 +532,7 @@ func processMail(secret *keymgr.Secring) (err error) {
 				log.Tracef("%s: not a yamn message, From=%q, Subject=%q", key, head.Get("From"), head.Get("Subject"))
 			}
 			rejectMail(dir, key, rejectReason, rerr)
+			rejected = true
 			continue
 		}
 		// The Subject determines if the message needs remailer-foo handling
@@ -367,6 +569,9 @@ func processMail(secret *keymgr.Secring) (err error) {
 			log.Warnf("Cannot delete mail: %s", err)
 		}
 	} // Maildir keys loop
+	if rejected {
+		trimRejected()
+	}
 	return
 }
 
@@ -414,31 +619,91 @@ func rejectMail(dir maildir.Dir, key, reason string, detail error) {
 // expireRejected deletes messages in the rejected Maildir folder that are
 // older than pool.rejected_age days.
 func expireRejected() {
-	rejected := rejectedMaildir()
-	maxAge := time.Duration(cfg.Pool.RejectedAge) * 24 * time.Hour
 	deleted := 0
 	for _, sub := range []string{"cur", "new"} {
-		subdir := path.Join(string(rejected), sub)
-		entries, err := os.ReadDir(subdir)
-		if err != nil {
-			// The folder only exists once a message has been rejected.
-			continue
-		}
-		for _, e := range entries {
-			info, err := e.Info()
-			if err != nil || e.IsDir() || time.Since(info.ModTime()) <= maxAge {
-				continue
-			}
-			if err := os.Remove(path.Join(subdir, e.Name())); err != nil {
-				log.Warnf("Failed to delete expired rejected mail %s: %s", e.Name(), err)
-				continue
-			}
-			deleted++
-		}
+		// The folder only exists once a message has been rejected.
+		deleted += expireFiles(path.Join(string(rejectedMaildir()), sub), "", cfg.Pool.RejectedAge)
 	}
 	if deleted > 0 {
 		log.Infof("Deleted %d rejected mails older than %d days", deleted, cfg.Pool.RejectedAge)
 	}
+	trimRejected()
+}
+
+// At most this much rejected mail is kept.  Anyone can send it, and a full
+// disk stops the remailer.
+const (
+	maxRejectedMails = 10000
+	maxRejectedBytes = 256 << 20
+)
+
+// trimRejected deletes the oldest rejected mails over these limits.
+func trimRejected() {
+	type rejectedMail struct {
+		file string
+		info os.FileInfo
+	}
+	var mails []rejectedMail
+	for _, sub := range []string{"cur", "new"} {
+		dir := path.Join(string(rejectedMaildir()), sub)
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && !e.IsDir() {
+				mails = append(mails, rejectedMail{path.Join(dir, e.Name()), info})
+			}
+		}
+	}
+	slices.SortFunc(mails, func(a, b rejectedMail) int { return b.info.ModTime().Compare(a.info.ModTime()) })
+	var size int64
+	deleted := 0
+	for i, m := range mails {
+		if i < maxRejectedMails && size+m.info.Size() <= maxRejectedBytes {
+			size += m.info.Size()
+			continue
+		}
+		if err := os.Remove(m.file); err != nil {
+			log.Warnf("Failed to delete a rejected mail: %s", err)
+			continue
+		}
+		deleted++
+	}
+	if deleted > 0 {
+		log.Warnf("Deleted the %d oldest rejected mails, to keep at most %d and %d MB",
+			deleted, maxRejectedMails, maxRejectedBytes>>20)
+	}
+}
+
+// expirePool deletes outbound messages older than pool.max_age days.
+// mailPoolFile refuses to send them, but gets to see them only when the pool
+// holds enough messages for a batch.
+func expirePool() {
+	n := expireFiles(cfg.Files.Pooldir, "m", cfg.Pool.MaxAge)
+	n += expireFiles(cfg.Files.Pooldir, "d", cfg.Pool.MaxAge)
+	if n > 0 {
+		log.Infof("Deleted %d outbound messages older than %d days", n, cfg.Pool.MaxAge)
+	}
+}
+
+// expireFiles deletes the files in dir that are older than days and whose
+// names start with prefix, and returns how many.
+func expireFiles(dir, prefix string, days int) (deleted int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	maxAge := time.Duration(days) * 24 * time.Hour
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil || e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || time.Since(info.ModTime()) <= maxAge {
+			continue
+		}
+		if err := os.Remove(path.Join(dir, e.Name())); err != nil {
+			log.Warnf("Failed to delete the expired %s: %s", e.Name(), err)
+			continue
+		}
+		deleted++
+	}
+	return
 }
 
 // logDecodeError logs an error from decoding a received message with logf.
@@ -465,6 +730,9 @@ func processInpool(prefix string, secret *keymgr.Secring) {
 	poolSize := len(poolFiles)
 	processed := 0
 	for _, f := range poolFiles {
+		if stopping() {
+			break
+		}
 		filename := path.Join(cfg.Files.Pooldir, f)
 		msg := make([]byte, messageBytes)
 		msg, err = os.ReadFile(filename)
@@ -516,7 +784,8 @@ const poolTempPrefix = ".tmp-"
 // writePoolFile stores content as a new pool file and returns its name.
 // Supported prefixes:
 //
-//	m        outbound message (final or intermediate)
+//	m        outbound message (final or intermediate), then d if it has to
+//	         be tried again (see putOff)
 //	i        inbound message (destined for this remailer)
 //	p        partial message chunk needing assembly
 //	outfile- delivered message (mail.outfile)
@@ -605,12 +874,17 @@ func writeMessageToPool(sendTo string, payload []byte) error {
 }
 
 // deliverToMaildir stores incoming mail (-R, --read-mail) in the remailer's
-// Maildir.  data is a single mail, or an mbox of several (as written by
-// --stdout), which is split into one Maildir message per mail.
+// Maildir.  data is a single mail, or the output of --stdout, which is split
+// into one Maildir message per mail.
 func deliverToMaildir(dir maildir.Dir, data []byte) (delivered int, err error) {
 	mails := [][]byte{data}
-	if isMbox(data) {
+	if bytes.HasPrefix(data, []byte(mboxSeparator)) {
 		mails = splitMbox(data)
+	} else if isMbox(data) {
+		// MTAs start a mail for a command with a "From sender date" line, but
+		// don't escape such lines in the mail itself, so it's no mbox: every
+		// one of them would become a mail.
+		_, mails[0], _ = bytes.Cut(data, []byte("\n"))
 	}
 	for _, mail := range mails {
 		d, err := dir.NewDelivery()

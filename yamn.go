@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
-	"io/ioutil"
 	stdlog "log"
 	"os"
+	"os/signal"
+	"sync"
+	"syscall"
 
 	"github.com/Masterminds/log-go"
 	"github.com/crooks/jlog"
@@ -31,6 +33,9 @@ const (
 	base64LineWrap        = 64
 	rfc5322date           = "Mon, 2 Jan 2006 15:04:05 -0700"
 	shortdate             = "2 Jan 2006"
+	// exTempFail is EX_TEMPFAIL from <sysexits.h>: an MTA queues and retries
+	// the mail instead of bouncing it (see also config.Flags.StartFailed).
+	exTempFail = 75
 )
 
 var (
@@ -76,18 +81,18 @@ func main() {
 	// Set up logging
 	loglevel, err := loglevel.ParseLevel(cfg.General.Loglevel)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "%s: Unknown loglevel", cfg.General.Loglevel)
-		os.Exit(1)
+		fmt.Fprintf(os.Stderr, "%s: Unknown loglevel\n", cfg.General.Loglevel)
+		os.Exit(flag.StartFailed())
 	}
 	// If we're logging to a file, open the file and redirect output to it
 	if cfg.General.LogToFile && cfg.General.LogToJournal {
 		fmt.Fprintln(os.Stderr, "Cannot log to file and journal")
-		os.Exit(1)
+		os.Exit(flag.StartFailed())
 	} else if cfg.General.LogToFile {
-		logfile, err := openLogFile(cfg.Files.Logfile)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "%s: Error opening logfile: %v", cfg.Files.Logfile, err)
-			os.Exit(1)
+		logfile = &rotatedFile{name: cfg.Files.Logfile}
+		if err := logfile.open(); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: Error opening logfile: %v\n", cfg.Files.Logfile, err)
+			os.Exit(flag.StartFailed())
 		}
 		stdlog.SetOutput(logfile)
 		log.Current = log.StdLogger{Level: loglevel}
@@ -117,10 +122,18 @@ func main() {
 		log.Warn(w)
 	}
 
+	if !flag.Client && !flag.Remailer && !flag.Stdin &&
+		(len(flag.Args) > 0 || flag.To != "" || flag.Subject != "" || flag.Chain != "" && !flag.Dummy) {
+		// The message would be ignored, and with --send nobody would notice.
+		fmt.Fprintln(os.Stderr, "A message file, recipient, subject or chain needs --mail")
+		os.Exit(2)
+	}
+
 	// Setup complete, time to do some work
 	if pinCommandRequested() {
 		exitOnPinCommand()
 	}
+	notImported := 0
 	if flag.Client {
 		mixprep()
 	} else if flag.Import {
@@ -133,23 +146,24 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Not imported: %s\n", err)
 		}
 		fmt.Fprintf(os.Stderr, "Imported %d mails into the pool\n", imported)
-		if len(errs) > 0 {
-			os.Exit(1)
-		}
+		notImported = len(errs)
 	} else if flag.Stdin {
-		stdin, err := ioutil.ReadAll(os.Stdin)
+		stdin, err := readIncoming(os.Stdin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			os.Exit(exTempFail)
 		}
 		if _, err := deliverToMaildir(maildir.Dir(cfg.Files.Maildir), stdin); err != nil {
 			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
+			os.Exit(exTempFail)
 		}
 	} else if flag.Remailer {
 		err = loopServer()
 		if err != nil {
 			panic(err)
+		}
+		if cfg.Remailer.Daemon || flag.Daemon {
+			return
 		}
 	} else if flag.Dummy {
 		injectDummy()
@@ -168,8 +182,67 @@ func main() {
 	}
 	if flag.Send {
 		// Flush the outbound pool
-		poolOutboundSend()
+		err := poolOutboundSend()
+		n := stats.outDropped.Load()
+		if n > 0 && !flag.Remailer {
+			fmt.Fprintf(os.Stderr, "%d of the mails in the pool were too old or refused for good, and are deleted\n", n)
+		}
+		if (err != nil || n > 0) && !flag.Remailer {
+			os.Exit(1)
+		}
 	}
+	if notImported > 0 {
+		os.Exit(1)
+	}
+}
+
+// logfile is the log file, if yamn has one.
+var logfile *rotatedFile
+
+// rotatedFile is a log file that can be opened again under its name, after
+// logrotate has given the old one another.
+type rotatedFile struct {
+	name string
+	sync.Mutex
+	f *os.File
+}
+
+// open opens the file (again).  If that fails, the old one stays in use.
+func (r *rotatedFile) open() error {
+	f, err := openLogFile(r.name)
+	if err != nil {
+		return err
+	}
+	r.Lock()
+	defer r.Unlock()
+	if r.f != nil {
+		r.f.Close()
+	}
+	r.f = f
+	return nil
+}
+
+func (r *rotatedFile) Write(p []byte) (int, error) {
+	r.Lock()
+	defer r.Unlock()
+	return r.f.Write(p)
+}
+
+// reopenOnHangup has a daemon open its log file again on SIGHUP, which would
+// end it otherwise.
+func reopenOnHangup() {
+	if logfile == nil {
+		return
+	}
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	go func() {
+		for range hangup {
+			if err := logfile.open(); err != nil {
+				log.Warnf("Opening the log file again: %s", err)
+			}
+		}
+	}()
 }
 
 // openLogFile opens the log file for appending.  A new one is only readable

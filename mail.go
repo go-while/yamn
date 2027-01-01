@@ -14,12 +14,39 @@ import (
 	"net/textproto"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Masterminds/log-go"
 )
+
+// foldHeader returns the header line for name and val.  A line longer than
+// 998 characters, which mail servers can refuse (RFC 5322, 2.1.1), is folded
+// before its spaces into lines of up to 78 characters where they allow it.
+func foldHeader(name, val string) string {
+	line := name + ": " + val
+	if len(line) <= 998 {
+		return line
+	}
+	var out strings.Builder
+	col := 0
+	for i, word := range strings.Split(line, " ") {
+		// The first word of the value stays on the line with the name.
+		if i > 1 && word != "" && col+1+len(word) > 78 {
+			out.WriteString("\n")
+			col = 0
+		}
+		if i > 0 {
+			out.WriteString(" ")
+			col++
+		}
+		out.WriteString(word)
+		col += len(word)
+	}
+	return out.String()
+}
 
 func assemble(msg mail.Message) []byte {
 	buf := new(bytes.Buffer)
@@ -30,7 +57,7 @@ func assemble(msg mail.Message) []byte {
 		}
 		// Keep every value of a header that occurs more than once.
 		for _, v := range msg.Header[h] {
-			buf.WriteString(h + ": " + v + "\n")
+			buf.WriteString(foldHeader(h, v) + "\n")
 		}
 	}
 	buf.WriteString("\n")
@@ -74,29 +101,55 @@ func badHeader(h mail.Header) string {
 // of the header is read, not only the first.  Addresses that fail
 // validRecipient are skipped.
 func headToAddy(h mail.Header, header string) (addys []string) {
+	// They are counted, not logged one by one: a small message can have
+	// thousands, and is read again for every try.
+	unreadable, invalid := 0, 0
 	for _, v := range h[header] {
 		addyList, err := mail.ParseAddressList(v)
 		if err != nil {
-			log.Warnf("Failed to parse header: %s", header)
+			unreadable++
 			continue
 		}
 		for _, addy := range addyList {
 			if !validRecipient(addy.Address) {
-				log.Warnf("Ignoring an invalid address in the %s header", header)
+				invalid++
 				continue
 			}
 			addys = append(addys, addy.Address)
 		}
 	}
+	if unreadable > 0 {
+		log.Warnf("Failed to parse %d %s header(s)", unreadable, header)
+	}
+	if invalid > 0 {
+		log.Warnf("Ignoring %d invalid address(es) in the %s header", invalid, header)
+	}
 	return
 }
 
-// namesAddress reports whether a To, Cc or Bcc header has an address in it,
-// valid or not.
-func namesAddress(h mail.Header) bool {
+// maxHeaderBytes is how long the headers of a message can be together: far
+// more than any mail needs, and parsing takes many times that in memory.
+const maxHeaderBytes = 64 << 10
+
+// headerLen returns the length of a message's headers.
+func headerLen(message []byte) int {
+	n := len(message)
+	for _, end := range []string{"\n\n", "\n\r\n"} {
+		if i := bytes.Index(message, []byte(end)); i >= 0 {
+			n = min(n, i)
+		}
+	}
+	return n
+}
+
+// namesRecipient reports whether a To, Cc or Bcc header names anyone, be it
+// with an invalid address or none.  An empty group such as
+// "undisclosed-recipients:;" doesn't.
+func namesRecipient(h mail.Header) bool {
 	for _, k := range []string{"To", "Cc", "Bcc"} {
 		for _, v := range h[k] {
-			if strings.Contains(v, "@") {
+			list, err := mail.ParseAddressList(v)
+			if strings.TrimSpace(v) != "" && (err != nil || len(list) > 0) {
 				return true
 			}
 		}
@@ -121,8 +174,7 @@ func validRecipient(addy string) bool {
 			return false
 		}
 	}
-	lowerDomain := strings.ToLower(domain)
-	if lowerDomain == "localhost" || strings.HasSuffix(lowerDomain, ".localhost") {
+	if thisMachine(strings.ToLower(domain)) {
 		return false
 	}
 	for _, label := range strings.Split(domain, ".") {
@@ -134,6 +186,25 @@ func validRecipient(addy string) bool {
 		}
 	}
 	return true
+}
+
+// thisMachine reports whether domain, in lower case, names the machine yamn
+// runs on: its own mail server trusts a local client more than others.
+// Besides localhost these are the names that common /etc/hosts files have,
+// "localhost" in any domain, which many domains point to 127.0.0.1, and
+// loopback addresses, also in the forms some resolvers take ("127.1").
+func thisMachine(domain string) bool {
+	labels := strings.Split(domain, ".")
+	first, last := labels[0], labels[len(labels)-1]
+	switch first {
+	case "localhost", "localhost4", "localhost6", "ip6-localhost", "ip6-loopback":
+		return true
+	}
+	if strings.Trim(last, "0123456789") == "" || strings.HasPrefix(last, "0x") {
+		ip := net.ParseIP(domain)
+		return ip == nil || ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return last == "localhost"
 }
 
 // isAlnum reports whether c is an ASCII letter or digit.
@@ -220,10 +291,19 @@ func filterHeaders(h mail.Header) {
 	}
 }
 
+// blockEntry returns the entry in a line of the destination block list, in
+// lower case: its first word, or "" for a blank line or a comment.
+func blockEntry(line string) string {
+	words := strings.Fields(strings.ToLower(line))
+	if len(words) == 0 || strings.HasPrefix(words[0], "#") {
+		return ""
+	}
+	return words[0]
+}
+
 // readDestBlock reads the destination block list.  Each line holds a full
-// address or "@domain"; blank lines and lines starting with "#" are ignored.
-// Entries are lower case.  A missing file is an empty list.  See destBlocked
-// for how they match.
+// address or "@domain".  A missing file is an empty list.  See destBlocked for
+// how the entries match.
 func readDestBlock(filename string) (map[string]bool, error) {
 	list := make(map[string]bool)
 	content, err := os.ReadFile(filename)
@@ -234,13 +314,41 @@ func readDestBlock(filename string) (map[string]bool, error) {
 		return nil, err
 	}
 	for _, line := range strings.Split(string(content), "\n") {
-		line = strings.ToLower(strings.TrimSpace(line))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+		if entry := blockEntry(line); entry != "" {
+			list[entry] = true
 		}
-		list[line] = true
 	}
 	return list, nil
+}
+
+// uselessBlocks returns the numbers of the lines in the destination block list
+// that match no address, such as a domain without an "@" or a pattern of
+// Mixmaster.
+func uselessBlocks(filename string) (lines []int) {
+	content, _ := os.ReadFile(filename)
+	for i, line := range strings.Split(string(content), "\n") {
+		entry := blockEntry(line)
+		addy := entry
+		if domain, ok := strings.CutPrefix(entry, "@"); ok {
+			addy = "x@" + strings.TrimPrefix(domain, "*.")
+		}
+		if entry != "" && !validRecipient(addy) {
+			lines = append(lines, i+1)
+		}
+	}
+	return
+}
+
+// onionBase returns the base "<v3>.onion" host for a .onion subdomain, or
+// ("", false) when domain is not a .onion subdomain.  domain must be lower
+// case.
+func onionBase(domain string) (string, bool) {
+	if base, ok := strings.CutSuffix(domain, ".onion"); ok {
+		if i := strings.LastIndexByte(base, '.'); i >= 0 && i+1 < len(base) {
+			return base[i+1:] + ".onion", true
+		}
+	}
+	return "", false
 }
 
 // destBlocked reports whether addy matches the block list: the full address,
@@ -265,10 +373,8 @@ func destBlocked(list map[string]bool, addy string) bool {
 		locals = append(locals, base)
 	}
 	domains := []string{domain}
-	if base, ok := strings.CutSuffix(domain, ".onion"); ok {
-		if i := strings.LastIndexByte(base, '.'); i >= 0 && i+1 < len(base) {
-			domains = append(domains, base[i+1:]+".onion")
-		}
+	if base, ok := onionBase(domain); ok {
+		domains = append(domains, base)
 	}
 	for _, d := range domains {
 		if list["@"+d] {
@@ -344,7 +450,8 @@ func isPermanentSMTP(err error) bool {
 // permanentFor reports whether a 5xx reply means the message can never be
 // delivered.  From the recipient's own mail server (direct MX) it does.
 // From the configured relay, only an address error (enhanced status 5.1.x,
-// e.g. "5.1.1 no such user") does.  Other 5xx replies from the relay, such
+// e.g. "5.1.1 no such user") does, unless it's about the sender (5.1.7 and
+// 5.1.8), which is the same for all mails.  Other 5xx replies from the relay, such
 // as "5.7.1 relaying denied" or a missing login, usually mean the relay or
 // yamn is misconfigured; dropping the mail would hide that, so it's kept
 // and retried like before.
@@ -359,7 +466,9 @@ func permanentFor(err error, directMX bool) bool {
 	if !errors.As(err, &tpErr) {
 		return false
 	}
-	return strings.HasPrefix(strings.TrimSpace(tpErr.Msg), "5.1.")
+	// The code can end with its line, and some replies have no text.
+	words := append(strings.Fields(tpErr.Msg), "")
+	return strings.HasPrefix(words[0], "5.1.") && words[0] != "5.1.7" && words[0] != "5.1.8"
 }
 
 // isNotFound reports whether err is a DNS lookup that found no records
@@ -377,16 +486,39 @@ func isOnion(host string) bool {
 	return host == "onion" || strings.HasSuffix(host, ".onion")
 }
 
-// DNS lookups for direct MX delivery.  Tests replace them.
+// fullName marks host as a complete DNS name, with a dot at its end.  Without
+// it the resolver goes on with the machine's search domains when the name
+// itself gives no answer: a DNS failure of the recipient's domain then looks
+// as if it didn't exist, and its mail is deleted, or the mail goes to a host
+// in the search domain.  Names without a dot may need the search domain.
+func fullName(host string) string {
+	if !strings.Contains(host, ".") || strings.HasSuffix(host, ".") || net.ParseIP(host) != nil {
+		return host
+	}
+	return host + "."
+}
+
+// DNS lookups for direct MX delivery, at most dnsTimeout each.  Tests replace
+// them.
 var (
-	lookupMX   = net.LookupMX
-	lookupHost = net.LookupHost
+	lookupMX = func(domain string) ([]*net.MX, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
+		defer cancel()
+		return net.DefaultResolver.LookupMX(ctx, fullName(domain))
+	}
+	lookupHost = func(host string) ([]string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), dnsTimeout)
+		defer cancel()
+		return net.DefaultResolver.LookupHost(ctx, fullName(host))
+	}
 )
 
-// mxLookup returns the responsible MX for a given email address.  An error
-// marked errPermanent means the domain doesn't accept mail; other errors
-// (SERVFAIL, timeouts) are temporary.
-func mxLookup(email string) (relay string, err error) {
+const dnsTimeout = 30 * time.Second
+
+// mxLookup returns the usable MX hosts for a given email address, in order
+// of preference.  An error marked errPermanent means the domain doesn't
+// accept mail; other errors (SERVFAIL, timeouts) are temporary.
+func mxLookup(email string) (relays []string, err error) {
 	emailParts, err := splitEmailAddress(email)
 	if err != nil {
 		// Failed to ascertain domain name from email address
@@ -405,7 +537,7 @@ func mxLookup(email string) (relay string, err error) {
 			err = fmt.Errorf("%w: %s isn't a valid v3 .onion address", errPermanent, domain)
 		default:
 			// The onion service is its own mail server.
-			relay = strings.ToLower(strings.TrimSuffix(domain, "."))
+			relays = []string{strings.ToLower(strings.TrimSuffix(domain, "."))}
 		}
 		return
 	}
@@ -426,7 +558,7 @@ func mxLookup(email string) (relay string, err error) {
 			return
 		}
 		log.Tracef("No MX records for %s. Using hostname.", domain)
-		return domain, nil
+		return []string{domain}, nil
 	}
 	for _, mx := range mxRecords {
 		if mx.Host == "." {
@@ -437,10 +569,12 @@ func mxLookup(email string) (relay string, err error) {
 			// Unreachable without Tor; find another.
 			continue
 		}
-		relay = strings.TrimSuffix(mx.Host, ".")
-		break
+		host := strings.TrimSuffix(mx.Host, ".")
+		if !slices.Contains(relays, host) {
+			relays = append(relays, host)
+		}
 	}
-	if relay == "" {
+	if len(relays) == 0 {
 		// Having MX records rules out the implicit MX.
 		err = fmt.Errorf("%w: no usable MX for %s (null MX, or .onion without mail.tor_socks)", errPermanent, domain)
 		return
@@ -448,7 +582,7 @@ func mxLookup(email string) (relay string, err error) {
 	log.Tracef(
 		"DNS lookup: Hostname=%s, MX=%s",
 		emailParts.domain,
-		relay,
+		strings.Join(relays, ","),
 	)
 	return
 }
@@ -520,23 +654,20 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	}
 	age := poolFileAge(filename, content)
 	if age > cfg.Pool.MaxAge {
-		// The message has expired.  Give up trying to send it.
-		log.Infof(
-			"%s: Refusing to mail pool file. Exceeds max age of %d days",
-			filename,
-			cfg.Pool.MaxAge,
-		)
-		// Set deletion flag.  We don't want to retain old messages
-		// forever.
-		delFlag = true
-		return
+		// The message has expired.  Give up trying to send it, and delete it:
+		// we don't want to retain old messages forever.
+		return true, safeErrorf("%s: older than %d days", filename, cfg.Pool.MaxAge)
 	}
 	if age > 0 {
 		log.Tracef("Mailing pooled file that's %d days old.", age)
 	}
 
 	// The message follows the internal header line.
-	msg, err := mail.ReadMessage(bytes.NewReader(stripInternalHeader(content)))
+	message := stripInternalHeader(content)
+	if n := headerLen(message); n > maxHeaderBytes {
+		return true, safeErrorf("%s: its headers have %d bytes, more than %d", filename, n, maxHeaderBytes)
+	}
+	msg, err := mail.ReadMessage(bytes.NewReader(message))
 	if err != nil {
 		// The parser's error can quote a header line, a recipient's.
 		log.Errorf("%s: the message can't be parsed, dropping it", filename)
@@ -557,17 +688,22 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	// Add some required headers to the message.
 	msg.Header["Date"] = []string{time.Now().UTC().Format(rfc5322date)}
 	msg.Header["Message-Id"] = []string{messageID()}
+	if flag.Remailer {
+		// Each try has the same one, so that a mail2news gateway that gets a
+		// message twice, because its reply was lost, posts it once.
+		msg.Header["Message-Id"] = []string{poolMessageID(filename, message)}
+	}
 	msg.Header["From"] = parseFrom(msg.Header)
 	sendTo := headToAddy(msg.Header, "To")
 	sendTo = append(sendTo, headToAddy(msg.Header, "Cc")...)
 	// Bcc recipients get the message, but the Bcc header itself is removed
 	// by filterHeaders below so other recipients don't see them.
 	sendTo = uniqueAddresses(append(sendTo, headToAddy(msg.Header, "Bcc")...))
-	mailed := namesAddress(msg.Header)
+	mailed := namesRecipient(msg.Header)
 	filterHeaders(msg.Header)
-	// With news.server set, a message for no mail address but with a
-	// Newsgroups header is posted.  A mail whose addresses are all invalid
-	// isn't: it may be private.
+	// With news.server set, a message for nobody by mail but with a Newsgroups
+	// header is posted.  A mail whose recipients are all invalid isn't: it may
+	// be private.
 	if len(sendTo) == 0 && !mailed && cfg.News.Server != "" && msg.Header.Get("Newsgroups") != "" {
 		return postPoolMessage(filename, content, msg)
 	}
@@ -589,11 +725,13 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 	var allowed []string
 	for _, addy := range sendTo {
 		if destBlocked(blockList, addy) {
-			log.Infof("%s: a recipient is on the destination block list", filename)
 			log.Tracef("%s: recipient %s is on the destination block list", filename, addy)
 			continue
 		}
 		allowed = append(allowed, addy)
+	}
+	if n := len(sendTo) - len(allowed); n > 0 {
+		log.Infof("%s: %d recipient(s) are on the destination block list", filename, n)
 	}
 	if len(allowed) == 0 {
 		err = safeErrorf("%s: all recipients are on the destination block list", filename)
@@ -614,9 +752,14 @@ func mailPoolFile(filename string) (delFlag bool, err error) {
 		log.Infof("%s: every recipient was done with by an earlier run", filename)
 		return
 	}
+	// The mix waits for a message's first attempt.
+	limit := smtpTimeout
+	if failures, _ := splitPoolName(filepath.Base(filename)); failures == 0 {
+		limit = min(limit, firstTimeout)
+	}
 	// Temporary errors keep the file for the next pool run.  Permanent
 	// ones delete it: retrying won't help.
-	done, err := mailRecipients(assemble(*msg), todo)
+	done, err := mailRecipients(assemble(*msg), todo, limit)
 	if len(done) >= len(todo) {
 		if errors.Is(err, errPermanent) {
 			delFlag = true
@@ -657,7 +800,7 @@ func withoutAddresses(all, remove []string) (left []string) {
 // mailBytes mails payload to sendTo and reports whether that worked; see
 // mailRecipients.
 func mailBytes(payload []byte, sendTo []string) error {
-	_, err := mailRecipients(payload, sendTo)
+	_, err := mailRecipients(payload, sendTo, smtpTimeout)
 	return err
 }
 
@@ -667,8 +810,8 @@ func mailBytes(payload []byte, sendTo []string) error {
 // at least one got it, errPermanent when every recipient is done and none
 // got it, and a temporary error when some recipients still need a try.  The
 // pipe and outfile methods give no result per recipient, so for them it's
-// all or nothing.
-func mailRecipients(payload []byte, sendTo []string) (done []string, err error) {
+// all or nothing.  limit is the time direct MX delivery may take.
+func mailRecipients(payload []byte, sendTo []string, limit time.Duration) (done []string, err error) {
 	log.Tracef("Message recipients are: %s", strings.Join(sendTo, ","))
 	switch {
 	case cfg.Mail.Outfile:
@@ -686,9 +829,9 @@ func mailRecipients(payload []byte, sendTo []string) (done []string, err error) 
 		}
 		done = sendTo
 	case usesSMTPRelay():
-		done, err = relaySend(payload, sendTo)
+		done, err = relaySend(payload, sendTo, limit)
 	default:
-		done, err = mxSend(payload, sendTo)
+		done, err = mxSend(payload, sendTo, limit)
 	}
 	return
 }
@@ -707,7 +850,7 @@ func usesSMTPRelay() bool {
 // most likely can't reach them (and might look the name up in DNS):
 // through mail.tor_socks, or without it refused for good, as yamn(1) says.
 // It returns like mailRecipients.
-func relaySend(payload []byte, sendTo []string) (done []string, err error) {
+func relaySend(payload []byte, sendTo []string, limit time.Duration) (done []string, err error) {
 	var viaRelay, onion []string
 	for _, a := range sendTo {
 		if isOnion(a[strings.LastIndex(a, "@")+1:]) {
@@ -723,7 +866,7 @@ func relaySend(payload []byte, sendTo []string) (done []string, err error) {
 	if len(viaRelay) > 0 {
 		done, relayErr = smtpSend(cfg.Mail.SMTPRelay, cfg.Mail.SMTPPort, false, payload, viaRelay)
 	}
-	d, onionErr := mxSend(payload, onion)
+	d, onionErr := mxSend(payload, onion, limit)
 	done = append(done, d...)
 	temporary := func(e error) bool { return e != nil && !errors.Is(e, errPermanent) }
 	switch {
@@ -742,14 +885,50 @@ func relaySend(payload []byte, sendTo []string) (done []string, err error) {
 	return
 }
 
-// mxSend delivers payload to the MX of each recipient domain in turn, with
-// one SMTP session per domain, so every server only learns its own
-// recipients.  It returns like mailRecipients.
-func mxSend(payload []byte, sendTo []string) (done []string, err error) {
+// maxMXHosts is the most MX hosts mxSend tries for one domain in a single
+// delivery attempt.
+const maxMXHosts = 3
+
+// errNoTime keeps the recipients for whom an attempt has no time left.
+var errNoTime = safeErrorf("no time left in this attempt")
+
+// noFurther says why a delivery can't go on until end, or returns nil.
+func noFurther(end time.Time) error {
+	switch {
+	case stopping():
+		return errStopping
+	case !time.Now().Before(end):
+		return errNoTime
+	}
+	return nil
+}
+
+// share returns when the first of n equal parts of the time until end ends.
+func share(end time.Time, n int) time.Time {
+	return time.Now().Add(time.Until(end) / time.Duration(n))
+}
+
+// mxSend delivers payload to the MX hosts of each recipient domain in turn,
+// with separate SMTP sessions for each domain, so every server only learns
+// its own recipients.  It returns like mailRecipients.
+//
+// The attempt ends after about limit, however many domains there are.
+// Each gets an equal share of the time left, and so do a domain's MX hosts:
+// servers that never answer can't hold up the pool for longer, nor keep the
+// others from their mail.
+func mxSend(payload []byte, sendTo []string, limit time.Duration) (done []string, err error) {
 	var errs []error
 	delivered, pending := false, false
-	for _, group := range groupByDomain(sendTo) {
-		mx, lerr := mxLookup(group[0])
+	groups := groupByDomain(sendTo)
+	end := time.Now().Add(limit)
+	for n, group := range groups {
+		if cause := noFurther(end); cause != nil {
+			pending = true
+			errs = append(errs, cause)
+			break
+		}
+		deadline := share(end, len(groups)-n)
+		mxs, lerr := mxLookup(group[0])
 		if lerr != nil {
 			log.Warnf("MX lookup failed: %s", logBrief(lerr))
 			log.Trace(lerr)
@@ -761,17 +940,42 @@ func mxSend(payload []byte, sendTo []string) (done []string, err error) {
 			}
 			continue
 		}
-		log.Tracef("Doing direct relay for %s to %s:25.", strings.Join(group, ","), mx)
-		d, serr := smtpSend(mx, "25", true, payload, group)
-		done = append(done, d...)
-		switch {
-		case serr == nil:
-			delivered = true
-		case errors.Is(serr, errPermanent):
-			errs = append(errs, serr)
-		default:
-			errs = append(errs, serr)
-			pending = true
+		if len(mxs) > maxMXHosts {
+			mxs = mxs[:maxMXHosts]
+		}
+		todo := group
+		var lastErr error
+		for i, mx := range mxs {
+			if cause := noFurther(deadline); cause != nil {
+				if lastErr == nil {
+					lastErr = cause
+				}
+				break
+			}
+			log.Tracef("Doing direct relay for %s to %s:25.", strings.Join(todo, ","), mx)
+			d, serr := smtpSendBy(share(deadline, len(mxs)-i), mx, "25", true, payload, todo)
+			done = append(done, d...)
+			todo = withoutAddresses(todo, d)
+			if serr == nil {
+				delivered = true
+				lastErr = nil
+				break
+			}
+			lastErr = serr
+			// Some recipients got it, and others were deferred.
+			var pe *pendingError
+			if errors.As(serr, &pe) && !errors.Is(pe.causes, errPermanent) {
+				delivered = true
+			}
+			if errors.Is(serr, errPermanent) || len(todo) == 0 {
+				break
+			}
+		}
+		if lastErr != nil {
+			errs = append(errs, lastErr)
+			if !errors.Is(lastErr, errPermanent) {
+				pending = true
+			}
 		}
 	}
 	switch {
@@ -880,16 +1084,24 @@ func isLoopbackHost(host string) bool {
 // servers.  It is nil (use the system pool) except in tests.
 var smtpRootCAs *x509.CertPool
 
-// SMTP timeouts.  smtpTimeout bounds the whole SMTP exchange, from the
-// greeting to QUIT, so a slow or tarpitting server cannot stall the outbound
-// pool for longer than that.  They are variables so tests can shorten them.
+// SMTP timeouts.  smtpTimeout bounds the delivery of a message to its
+// recipients' servers (or to the relay), so slow or tarpitting ones cannot
+// stall the outbound pool for longer than that.  With direct MX, where
+// anyone can name such servers, the first attempt has only firstTimeout.
+// They are variables so tests can shorten them.
 var (
 	smtpDialTimeout = 30 * time.Second
 	smtpTimeout     = 5 * time.Minute
+	firstTimeout    = time.Minute
 )
 
 // smtpDial opens the TCP connection to an SMTP server.  Tests replace it.
 var smtpDial = func(network, address string) (net.Conn, error) {
+	// The name of the relay is the operator's, who may count on a search
+	// domain.
+	if host, port, err := net.SplitHostPort(address); err == nil && host != cfg.Mail.SMTPRelay {
+		address = net.JoinHostPort(fullName(host), port)
+	}
 	return net.DialTimeout(network, address, smtpDialTimeout)
 }
 
@@ -938,8 +1150,13 @@ func (c *limitConn) Read(p []byte) (int, error) {
 // permanentFor), one deferred with a 4xx reply isn't, and the message goes
 // to the accepted ones either way.  A failure before the recipients (network,
 // TLS, login, MAIL FROM) or a 5xx relay refusal such as "relaying denied"
-// leaves every recipient to do.
+// leaves every recipient to do that wasn't refused for good before it.
 func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string) (done []string, err error) {
+	return smtpSendBy(time.Now().Add(smtpTimeout), relay, port, directMX, payload, sendTo)
+}
+
+// smtpSendBy is smtpSend with a session that ends at deadline at the latest.
+func smtpSendBy(deadline time.Time, relay, port string, directMX bool, payload []byte, sendTo []string) (done []string, err error) {
 	serverAddr := net.JoinHostPort(relay, port)
 
 	var conn net.Conn
@@ -947,7 +1164,7 @@ func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string
 	case !isOnion(relay):
 		conn, err = smtpDial("tcp", serverAddr)
 	case onionDelivery():
-		conn, err = onionDial(serverAddr)
+		conn, err = onionDial(serverAddr, min(torDialTimeout, time.Until(deadline)))
 	default:
 		// Only smtp_relay can get here; mxLookup skips .onion hosts.
 		err = errors.New("a .onion host needs mail.tor_socks")
@@ -961,7 +1178,7 @@ func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string
 	defer conn.Close()
 	// The deadline also applies through the TLS layer after STARTTLS, as
 	// that wraps this connection.
-	if err = conn.SetDeadline(time.Now().Add(smtpTimeout)); err != nil {
+	if err = conn.SetDeadline(deadline); err != nil {
 		return
 	}
 	conn = &limitConn{Conn: conn, r: io.LimitReader(conn, maxSMTPReplies)}
@@ -1036,7 +1253,7 @@ func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string
 	}
 	// A 5xx reply to MAIL FROM usually means the sender address or the relay
 	// is misconfigured, so it's not treated as permanent.
-	if err = client.Mail(sender); err != nil {
+	if err = mailFrom(client, sender); err != nil {
 		smtpConnLog(log.Warnf, "SMTP MAIL FROM", serverAddr, directMX, err)
 		return
 	}
@@ -1059,7 +1276,7 @@ func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string
 		default:
 			// A network error, or the relay refusing to relay.
 			smtpLog(log.Warnf, "SMTP RCPT", serverAddr, directMX, rerr)
-			return nil, rerr
+			return refused, rerr
 		}
 	}
 	if len(accepted) == 0 {
@@ -1073,7 +1290,13 @@ func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string
 	}
 
 	done = refused
-	err = smtpData(client, payload)
+	err = smtpData(client, payload, func() {
+		// A server that has the message, but is cut off before its reply,
+		// gets it again later: leave it some time however late it is.
+		if least := time.Now().Add(min(firstTimeout, smtpTimeout)); deadline.Before(least) {
+			conn.SetDeadline(least)
+		}
+	})
 	switch {
 	case err == nil:
 		done = append(done, accepted...)
@@ -1099,12 +1322,40 @@ func smtpSend(relay, port string, directMX bool, payload []byte, sendTo []string
 	return done, err
 }
 
-// smtpData sends the message after the recipients have been accepted.
-func smtpData(client *smtp.Client, payload []byte) error {
+// mailFrom tells the server the sender.  client.Mail also asks for SMTPUTF8 if
+// the server has it.  Only a sender with other letters than ASCII needs that, and
+// a server that took a message with UTF-8 in a header that way, in the Subject say, has to return it if the
+// next one doesn't have SMTPUTF8: to the exit, so nobody hears of it.  Without
+// the request, servers pass such headers on as they are.
+func mailFrom(client *smtp.Client, sender string) error {
+	if strings.ContainsAny(sender, "\r\n") {
+		return errors.New("the sender's address has a line break in it")
+	}
+	if strings.ContainsFunc(sender, func(r rune) bool { return r > '~' }) {
+		return client.Mail(sender)
+	}
+	body := ""
+	if ok, _ := client.Extension("8BITMIME"); ok {
+		body = " BODY=8BITMIME"
+	}
+	id, err := client.Text.Cmd("MAIL FROM:<%s>%s", sender, body)
+	if err != nil {
+		return err
+	}
+	client.Text.StartResponse(id)
+	defer client.Text.EndResponse(id)
+	_, _, err = client.Text.ReadResponse(250)
+	return err
+}
+
+// smtpData sends the message after the recipients have been accepted.  It
+// calls ready when the server is ready for it.
+func smtpData(client *smtp.Client, payload []byte, ready func()) error {
 	w, err := client.Data()
 	if err != nil {
 		return err
 	}
+	ready()
 	if _, err = w.Write(payload); err != nil {
 		return err
 	}

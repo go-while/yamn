@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"net"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -20,8 +23,9 @@ func setupDeliveryTest(t *testing.T) *fakeSMTP {
 }
 
 // TestDeliveryFailures checks which SMTP failures keep a pool file for the
-// next run: only temporary ones (4xx, network).  A 5xx is permanent and the
-// file is deleted, and a recipient rejected with 5xx doesn't stop delivery
+// next run: temporary ones (4xx, network), and those that a relay gives for
+// other reasons than the recipient.  Another 5xx is permanent and the file is
+// deleted, and a recipient rejected with 5xx doesn't stop delivery
 // to the others.
 func TestDeliveryFailures(t *testing.T) {
 	tests := []struct {
@@ -55,6 +59,12 @@ func TestDeliveryFailures(t *testing.T) {
 		// (relaying denied, missing login): keep the mail.
 		{name: "relaying denied by relay", to: "a@example.invalid",
 			rcptReply: map[string]string{"a@example.invalid": "554 5.7.1 relaying denied"},
+			wantKept:  true},
+		{name: "sender refused by relay", to: "a@example.invalid",
+			rcptReply: map[string]string{"a@example.invalid": "550 5.1.8 sender address rejected: domain not found"},
+			wantKept:  true},
+		{name: "sender refused by relay in two lines", to: "a@example.invalid",
+			rcptReply: map[string]string{"a@example.invalid": "550-5.1.7\r\n550 5.1.7 bad sender address"},
 			wantKept:  true},
 		{name: "message refused by relay policy", to: "a@example.invalid", dataReply: "554 5.7.1 spam", wantKept: true},
 		{name: "message deferred", to: "a@example.invalid", dataReply: "452 4.3.1 out of space", wantKept: true},
@@ -193,5 +203,69 @@ func TestDeliveryFailuresDirectMX(t *testing.T) {
 				t.Error("pool file kept after a 5xx from the recipient's MX")
 			}
 		})
+	}
+}
+
+// TestRetryMessageID checks that an exit's mail has the same Message-ID in
+// every try, also after some recipients got it: a mail2news gateway can get it
+// twice, if its reply was lost, and must not post it twice.
+func TestRetryMessageID(t *testing.T) {
+	server := setupDeliveryTest(t)
+	flag.Remailer = true
+	server.rcptReply = map[string]string{"b@example.invalid": "451 4.7.1 greylisted"}
+	file := filepath.Base(writePoolMessage(t, "To: a@example.invalid, b@example.invalid\n"))
+	sentID := func() string {
+		sendPoolFiles([]string{file}, 0)
+		server.mu.Lock()
+		defer server.mu.Unlock()
+		msg, err := mail.ReadMessage(bytes.NewReader(server.data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.data, server.rcptReply = nil, nil
+		return msg.Header.Get("Message-Id")
+	}
+	first := sentID()
+	left := poolFilesNames(t, cfg.Files.Pooldir, "d")
+	if len(left) != 1 {
+		t.Fatalf("%q left in the pool, want the message to b", left)
+	}
+	file = left[0]
+	if second := sentID(); first == "" || second != first {
+		t.Errorf("tried with the Message-IDs %q and %q, want one", first, second)
+	}
+}
+
+// TestSMTPUTF8Sender checks that yamn asks for SMTPUTF8 if the sender's address
+// needs it: a relay would refuse it otherwise.
+func TestSMTPUTF8Sender(t *testing.T) {
+	server := setupDeliveryTest(t)
+	server.extras = []string{"8BITMIME", "SMTPUTF8"}
+	cfg.Mail.Sender = "m\u00fcller@exit.invalid"
+	emailPoolFile(filepath.Base(writePoolMessage(t, "To: a@example.invalid\n")))
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if !strings.HasPrefix(server.mailFrom, "MAIL FROM:<"+cfg.Mail.Sender+">") || !strings.Contains(server.mailFrom, " SMTPUTF8") {
+		t.Errorf("the server got %q", server.mailFrom)
+	}
+}
+
+// TestNoSMTPUTF8 checks that yamn doesn't ask for SMTPUTF8, not even for a
+// message with UTF-8 in a header: a server that took it that way would have to
+// return it if the next one didn't have SMTPUTF8.
+func TestNoSMTPUTF8(t *testing.T) {
+	server := setupDeliveryTest(t)
+	server.extras = []string{"8BITMIME", "SMTPUTF8"}
+	cfg.Mail.Sender = "mix@exit.invalid"
+	const to = "\"J\u00fcrgen\" <a@example.invalid>"
+	file := writePoolMessage(t, "To: "+to+"\n")
+	emailPoolFile(filepath.Base(file))
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if want := "MAIL FROM:<mix@exit.invalid> BODY=8BITMIME"; server.mailFrom != want {
+		t.Errorf("the server got %q, want %q", server.mailFrom, want)
+	}
+	if !strings.Contains(string(server.data), "To: "+to+"\n") {
+		t.Errorf("the header has changed:\n%s", server.data)
 	}
 }

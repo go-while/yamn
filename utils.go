@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,22 +24,6 @@ import (
 	"github.com/dchest/blake2s"
 	//"github.com/codahale/blake2"
 )
-
-// min returns the lower of two integers
-func min(x, y int) int {
-	if x < y {
-		return x
-	}
-	return y
-}
-
-// max returns the higher of two integers
-func max(x, y int) int {
-	if x > y {
-		return x
-	}
-	return y
-}
 
 // daysAgo takes a timestamp and returns an integer of its age in days.
 func daysAgo(date time.Time) (days int) {
@@ -164,11 +150,31 @@ func httpGet(url, filename string, validate func([]byte) error) (err error) {
 // it sends X25519MLKEM768 and X25519; P-256 and P-384 stay for the rest.
 var downloadTransport = func() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = proxyForAll(http.ProxyFromEnvironment)
 	t.TLSClientConfig = &tls.Config{
 		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP256, tls.CurveP384},
 	}
 	return t
 }()
+
+// proxyForAll returns a Transport.Proxy function that takes env's proxy for
+// https URLs (HTTPS_PROXY) for http ones too, unless env has another for those
+// (HTTP_PROXY).  Whoever sets only the first, to download through Tor, would
+// fetch the files of an http pinger from their own address.
+func proxyForAll(env func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		proxy, err := env(req)
+		if proxy == nil && err == nil && req.URL.Scheme == "http" {
+			u := *req.URL
+			u.Scheme = "https"
+			if u.Port() == "" {
+				u.Host = net.JoinHostPort(u.Hostname(), "80") // for NO_PROXY
+			}
+			return env(&http.Request{URL: &u})
+		}
+		return proxy, err
+	}
+}
 
 // download returns the content of url, which must be at most limit bytes.
 func download(url string, limit int) (content []byte, err error) {
@@ -293,11 +299,12 @@ func popstr(s *[]string) (element string) {
 }
 
 // writeInternalHeader inserts a Yamn internal header containing the pooled
-// date.  This is useful for performing expiry on old messages.
+// date, for performing expiry on old messages.  It's UTC, like the dates in
+// the packets.
 func writeInternalHeader(w io.Writer) {
 	dateHeader := fmt.Sprintf(
 		"Yamn-Pooled-Date: %s\n",
-		time.Now().Format(shortdate),
+		time.Now().UTC().Format(shortdate),
 	)
 	w.Write([]byte(dateHeader))
 }

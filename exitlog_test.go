@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,5 +223,67 @@ func TestPoolFileReasonLogged(t *testing.T) {
 	}
 	if found := noneIn(info, "three.invalid", "temporary:"); len(found) > 0 {
 		t.Errorf("info log has %q:\n%s", found, info)
+	}
+}
+
+// TestAddressLogLines checks that a message can't fill the log with its wrong
+// or blocked recipients: it's read again for every try.
+func TestAddressLogLines(t *testing.T) {
+	server := setupMXDelivery(t, nil)
+	server.rcptReply = map[string]string{"a@example.invalid": "451 4.7.1 try later"}
+	cfg.Files.DestBlock = filepath.Join(t.TempDir(), "dest.blk")
+	if err := os.WriteFile(cfg.Files.DestBlock, []byte("@blocked.invalid\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var blocked []string
+	for i := range 500 {
+		blocked = append(blocked, fmt.Sprintf("b%d@blocked.invalid", i))
+	}
+	buf := logAt(t, log.InfoLevel)
+	file := writePoolMessage(t, "To: a@example.invalid"+strings.Repeat(",a@b_c", 5000)+"\n"+
+		"To: "+strings.Join(blocked, ",")+"\n"+strings.Repeat("Cc: <\n", 1000))
+	if !emailPoolFile(filepath.Base(file)) {
+		t.Fatal("the message wasn't deferred")
+	}
+	if n := bytes.Count(buf.Bytes(), []byte("\n")); n > 10 {
+		t.Errorf("%d log lines for one message:\n%.2000s", n, buf)
+	}
+}
+
+// TestHeaderLimit checks that a message with very long headers is dropped
+// before they are parsed, which takes many times their size in memory, whichever
+// headers they are.
+func TestHeaderLimit(t *testing.T) {
+	server := setupMXDelivery(t, nil)
+	var many strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&many, "Content-%d: x\n", i)
+	}
+	for name, tt := range map[string]struct {
+		header string
+		sent   bool
+	}{
+		"To":        {"To: a@example.invalid" + strings.Repeat(",a@b_c", 11000) + "\n", false},
+		"From":      {"To: a@example.invalid\nFrom: " + strings.Repeat("a@b.c,", 11000) + "a@b.c\n", false},
+		"different": {"To: a@example.invalid\n" + many.String(), false},
+		"long body": {"To: a@example.invalid\n\n" + strings.Repeat("a line of the body\n", 5000), true},
+	} {
+		server.mu.Lock()
+		server.rcpts = nil
+		server.mu.Unlock()
+		buf := logAt(t, log.InfoLevel)
+		file := writePoolMessage(t, tt.header)
+		if emailPoolFile(filepath.Base(file)) {
+			t.Errorf("%s: the message is to be tried again", name)
+		}
+		if _, err := os.Stat(file); err == nil {
+			t.Errorf("%s: the message is still there", name)
+		}
+		if got := rcptCount(server) == 1; got != tt.sent {
+			t.Errorf("%s: sent %v, want %v", name, got, tt.sent)
+		}
+		if n := bytes.Count(buf.Bytes(), []byte("\n")); n > 2 {
+			t.Errorf("%s: %d log lines:\n%.1000s", name, n, buf)
+		}
 	}
 }

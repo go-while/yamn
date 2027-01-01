@@ -3,11 +3,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"net/mail"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"runtime/debug"
@@ -22,7 +24,28 @@ import (
 	"github.com/crooks/yamn/keymgr"
 	"github.com/crooks/yamn/quickmail"
 	//"github.com/codahale/blake2"
+	dberrors "github.com/syndtr/goleveldb/leveldb/errors"
 )
+
+// stopCtx is cancelled when the daemon gets SIGTERM or SIGINT.  Single runs
+// and the client don't handle signals.
+var stopCtx = context.Background()
+
+// stopWait is how long a stopping daemon waits for the mails being sent.
+const stopWait = 15 * time.Second
+
+// errStopping keeps the recipients that a stop left undone for the next start.
+var errStopping = safeErrorf("the daemon is stopping")
+
+func stopping() bool { return stopCtx.Err() != nil }
+
+// rest sleeps for d, or until the daemon has to stop.
+func rest(d time.Duration) {
+	select {
+	case <-stopCtx.Done():
+	case <-time.After(d):
+	}
+}
 
 // Start the server process.  If run with --daemon, this will loop forever.
 func loopServer() (err error) {
@@ -35,7 +58,10 @@ func loopServer() (err error) {
 	if err := importPubring(); err != nil {
 		log.Warnf("Importing %s: %s", cfg.Files.Pubring, err)
 	}
-	secret.ImportSecring()
+	if err := secret.ImportSecring(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Errorf("Importing %s: %s", cfg.Files.Secring, err)
+		os.Exit(1)
+	}
 	// Tell the secret keyring some basic info about this remailer
 	secret.SetName(cfg.Remailer.Name)
 	secret.SetAddress(cfg.Remailer.Address)
@@ -45,18 +71,18 @@ func loopServer() (err error) {
 	// Check what the pingers publish for this remailer.
 	checkPublishedKeys(secret, time.Now())
 	// Create some dirs if they don't already exist
+	warnIDLogGone(secret)
 	createDirs()
+	// Delete old rejected mail and outbound messages, before the databases
+	// are opened: on a full disk that fails.
+	expireRejected()
+	expirePool()
 
 	// Open the ID log and the chunk DB
 	if err := openDBs(); err != nil {
 		log.Error(err)
 		os.Exit(1)
 	}
-	// A single run returns: release the databases.
-	defer func() {
-		IDDb.Close()
-		ChunkDb.Close()
-	}()
 	// The once-a-day limit on remailer-* replies also holds across runs.
 	// Read it only now: holding the database locks, no other remailer on
 	// these files can write it until this one ends.
@@ -68,8 +94,6 @@ func loopServer() (err error) {
 	idLogExpire()
 	// Clean the chunk DB
 	chunkClean()
-	// Delete old rejected mail
-	expireRejected()
 	// Complain about poor configs
 	nagOperator()
 	startupKeys(secret)
@@ -89,21 +113,35 @@ func loopServer() (err error) {
 	runAsDaemon := cfg.Remailer.Daemon || flag.Daemon
 
 	// Actually start the server loop
+	poolDone := make(chan struct{})
 	if runAsDaemon {
+		var release context.CancelFunc
+		stopCtx, release = signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		go func() {
+			<-stopCtx.Done()
+			release() // a second signal ends yamn at once
+		}()
+		reopenOnHangup()
 		log.Infof("Starting YAMN server: %s", cfg.Remailer.Name)
 		log.Infof("Detaching Pool processing")
-		go serverPoolOutboundSend()
+		go func() {
+			serverPoolOutboundSend()
+			close(poolDone)
+		}()
 	} else {
 		log.Infof("Performing routine remailer functions for: %s",
 			cfg.Remailer.Name)
 	}
-	for {
+	for !stopping() {
 		// Panic if the pooldir doesn't exist
 		assertIsPath(cfg.Files.Pooldir)
 		if dbFailed {
 			if err := reopenDBs(); err != nil {
 				log.Errorf("%s. Trying again in a minute.", err)
-				time.Sleep(60 * time.Second)
+				// The disk may be full.
+				expireRejected()
+				expirePool()
+				rest(60 * time.Second)
 				continue
 			}
 			log.Info("Opened the ID log and the chunk database again after a write error")
@@ -112,21 +150,23 @@ func loopServer() (err error) {
 		processInpool("i", secret)
 		// Process the Maildir
 		processMail(secret)
+		if stopping() {
+			break
+		}
 
 		// Midnight events
 		if time.Now().Day() != dayOfMonth {
 			log.Info("Performing midnight events")
 			// Remove expired keys from memory and rewrite a
 			// secring file without expired keys.
-			if purgeSecring(secret) == 0 {
-				generateKeypair(secret)
-			}
+			ensureKey(secret)
 			// Expire entries in the ID Log
 			idLogExpire()
 			// Expire entries in the chunker
 			chunkClean()
-			// Delete old rejected mail
+			// Delete old rejected mail and outbound messages
 			expireRejected()
+			expirePool()
 			// Report daily throughput and reset to zeros
 			stats.reportAndReset()
 			// Reset dayOfMonth to today
@@ -144,13 +184,6 @@ func loopServer() (err error) {
 		// Hourly events
 		if time.Since(hourly) > time.Hour {
 			log.Trace("Performing hourly events")
-			/*
-				The following two conditions try to import new
-				pubring and mlist2 URLs.  If they fail, a
-				warning is logged but no further action is
-				taken.  It's better to have old keys/stats than
-				none.
-			*/
 			// Retrieve Mlist2 and Pubring URLs
 			refreshKeyring(false)
 			// Import pubring.mix again if it has changed, or while key
@@ -164,6 +197,7 @@ func loopServer() (err error) {
 					log.Warnf("Importing %s: %s", cfg.Files.Pubring, err)
 				}
 			}
+			hourlyKeyCheck(secret)
 			checkPublishedKeys(secret, time.Now())
 			// Report throughput
 			stats.report()
@@ -173,20 +207,33 @@ func loopServer() (err error) {
 			hourly = time.Now()
 		}
 
-		// Break out of the loop if we're not running as a daemon.  A
-		// single run reads, processes and sends: without the daemon's
-		// pool goroutine, send one pool batch (and the remailer-*
-		// replies) here, unless -S flushes the whole pool afterwards.
+		// Break out of the loop if we're not running as a daemon
 		if !runAsDaemon {
-			if !flag.Send {
-				sendPoolBatch()
-			}
 			break
 		}
 
 		// And rest a while
-		time.Sleep(60 * time.Second)
+		rest(60 * time.Second)
 	} // End of server loop
+	// Release the databases before sending: a single run that sends for
+	// long mustn't keep the next one from reading mail.
+	IDDb.Close()
+	ChunkDb.Close()
+	if !runAsDaemon {
+		// A single run reads, processes and sends: without the daemon's
+		// pool goroutine, send one pool batch (and the remailer-*
+		// replies) here, unless -S flushes the whole pool afterwards.
+		if !flag.Send {
+			sendPoolBatch()
+		}
+	} else {
+		log.Info("Stopping: finishing the mails being sent")
+		select {
+		case <-poolDone:
+		case <-time.After(stopWait):
+			log.Warnf("Some mails were still being sent after %s; they stay in the pool", stopWait)
+		}
+	}
 	return
 }
 
@@ -210,7 +257,11 @@ func openDBs() error {
 	log.Tracef("Opening ID Log: %s", cfg.Files.IDlog)
 	id, err := idlog.NewIDLog(cfg.Files.IDlog, replayLogDays())
 	if err != nil {
-		return errors.New(dbOpenError("ID log", cfg.Files.IDlog, err))
+		msg := dbOpenError("ID log", cfg.Files.IDlog, err)
+		if dberrors.IsCorrupted(err) {
+			msg += ". Don't just delete it. " + idLogAdvice()
+		}
+		return errors.New(msg)
 	}
 	log.Tracef("Opening the Chunk DB: %s", cfg.Files.ChunkDB)
 	chunk, err := OpenChunk(cfg.Files.ChunkDB)
@@ -240,20 +291,38 @@ func reopenDBs() error {
 	return nil
 }
 
-// startupKeys runs a key purge and makes sure key.txt advertises a usable
-// key, generating a new one if needed.
-func startupKeys(secret *keymgr.Secring) {
+// ensureKey runs a key purge and generates a new key if none is active or
+// key.txt doesn't advertise a usable one.  It reports whether it did.
+func ensureKey(secret *keymgr.Secring) bool {
 	if purgeSecring(secret) == 0 {
 		// If there are zero active keys, generate a new one.
 		generateKeypair(secret)
-		return
+		return true
 	}
 	// key.txt can advertise a key the remailer can't decrypt: after a
 	// crash while generating it, a restore of mismatched files, or a key
-	// created with the clock ahead (not valid yet, so not imported).
+	// generated while the clock was wrong (not valid yet, or expired).
 	if _, err := secret.CheckAdvertised(); err != nil {
 		log.Warnf("%s. Generating a new key.", err)
 		generateKeypair(secret)
+		return true
+	}
+	return false
+}
+
+// hourlyKeyCheck makes the next key as soon as the current one has 48 hours
+// left.  Midnight is too late for that where it comes shortly before midnight
+// UTC, when keys change: in the Central European winter, 25 hours were left.
+func hourlyKeyCheck(secret *keymgr.Secring) {
+	if _, err := secret.CheckAdvertised(); err != nil {
+		ensureKey(secret)
+	}
+}
+
+// startupKeys makes sure key.txt advertises a usable key with the current
+// settings.
+func startupKeys(secret *keymgr.Secring) {
+	if ensureKey(secret) {
 		return
 	}
 	/*
@@ -382,6 +451,12 @@ func nagOperator() {
 			cfg.Mail.Pipe,
 		)
 	}
+	// By their numbers: they can have addresses of people in them.
+	if lines := uselessBlocks(cfg.Files.DestBlock); len(lines) > 0 {
+		log.Warnf("%s: %d line(s) block nobody, the first is line %d. "+
+			"Each needs an address, @domain or @*.domain.",
+			cfg.Files.DestBlock, len(lines), lines[0])
+	}
 	// Complain about excessively small loop values.
 	if cfg.Pool.Loop < 60 {
 		log.Warnf(
@@ -417,6 +492,20 @@ func dbOpenError(what, file string, err error) string {
 		return fmt.Sprintf("%s %s is locked by another process: is another yamn remailer running with these files? (%v)", what, file, err)
 	}
 	return fmt.Sprintf("Can't open the %s %s: %v", what, file, err)
+}
+
+// warnIDLogGone warns if there are keys, but no ID log yet: it was deleted or
+// didn't come along to a new machine.
+func warnIDLogGone(secret *keymgr.Secring) {
+	if _, err := os.Stat(filepath.Join(cfg.Files.IDlog, "CURRENT")); secret.Count() > 0 && errors.Is(err, os.ErrNotExist) {
+		log.Warnf("There is no ID log in %s, but this remailer isn't new. %s", cfg.Files.IDlog, idLogAdvice())
+	}
+}
+
+// idLogAdvice says what a lost ID log means.
+func idLogAdvice() string {
+	return fmt.Sprintf("Without the old ID log, anyone who has a copy of a packet from the last %d days "+
+		"can send it through again and see where it goes: see \"Backups and moving\" in yamn(1).", cfg.Remailer.MaxAge)
 }
 
 func createDirs() {
@@ -492,7 +581,7 @@ func checkNextHop(addr string) error {
 	if !strings.Contains(addr, "@") {
 		return fmt.Errorf("next hop is not an email address: %q", addr)
 	}
-	if _, err := Pubring.Get(addr); err != nil {
+	if !Pubring.Known(addr) {
 		return fmt.Errorf("next hop is not a known remailer: %s", addr)
 	}
 	return nil

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // holdPoolLock takes the pool lock as another process would and returns a
@@ -21,6 +22,13 @@ func holdPoolLock(t *testing.T) func() {
 		t.Fatal(err)
 	}
 	return func() { f.Close() }
+}
+
+// shortLockWait sets how long a flush waits for the lock.
+func shortLockWait(t *testing.T, d time.Duration) {
+	old := poolLockWait
+	poolLockWait = d
+	t.Cleanup(func() { poolLockWait = old })
 }
 
 // setupPoolLockTest gives the test a pool with one message and a fake SMTP
@@ -41,15 +49,22 @@ func setupPoolLockTest(t *testing.T) (server *fakeSMTP, file string) {
 func TestPoolFlushLocked(t *testing.T) {
 	server, file := setupPoolLockTest(t)
 	release := holdPoolLock(t)
-	poolOutboundSend()
+	shortLockWait(t, 0)
+	if err := poolOutboundSend(); err == nil {
+		t.Error("no error for the client's exit status")
+	}
 	if _, _, delivered := server.result(); delivered {
 		t.Fatal("the pool was sent while another process held the lock")
 	}
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("the pool file should be kept: %s", err)
 	}
-	release()
-	poolOutboundSend()
+	// Another client that is done soon.
+	shortLockWait(t, time.Minute)
+	time.AfterFunc(300*time.Millisecond, release)
+	if err := poolOutboundSend(); err != nil {
+		t.Error(err)
+	}
 	if _, _, delivered := server.result(); !delivered {
 		t.Fatal("the pool should be sent once the lock is free")
 	}
@@ -71,5 +86,41 @@ func TestPoolBatchLocked(t *testing.T) {
 	sendPoolBatch()
 	if _, _, delivered := server.result(); !delivered {
 		t.Fatal("the pool run should send once the lock is free")
+	}
+}
+
+// TestPoolFlushBesideDaemon checks that "yamn -S" sends nothing while a
+// daemon runs, also between two of its batches: the messages that are left
+// wait for others to mix with.
+func TestPoolFlushBesideDaemon(t *testing.T) {
+	server, file := setupPoolLockTest(t)
+	cancel := withStopCtx(t)
+	done := make(chan struct{})
+	go func() {
+		serverPoolOutboundSend()
+		close(done)
+	}()
+	// The daemon has the lock once it can't be taken any more.  If it tried
+	// just while this has it, it tries again after 10 seconds.
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		unlock, err := lockPool()
+		if err != nil {
+			break
+		}
+		unlock()
+		if time.Now().After(deadline) {
+			t.Error("the daemon doesn't hold the pool lock between its batches")
+			break
+		}
+	}
+	shortLockWait(t, 0)
+	poolOutboundSend()
+	cancel()
+	<-done
+	if _, _, delivered := server.result(); delivered {
+		t.Error("the flush sent a message the daemon was mixing")
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Errorf("the message left the pool: %s", err)
 	}
 }

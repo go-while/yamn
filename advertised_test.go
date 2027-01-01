@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crooks/yamn/keymgr"
 )
@@ -125,5 +126,84 @@ func TestGenerateKeypairSecretFirst(t *testing.T) {
 	}
 	if _, err := r.GetSK(ids[0]); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestEnsureKeyAdvertised checks the midnight key check of a running
+// remailer: after a clock correction key.txt can advertise a key that is
+// expired or about to, while another one is active.
+func TestEnsureKeyAdvertised(t *testing.T) {
+	for _, tt := range []struct {
+		behind int    // days the clock was behind when the key was made
+		want   string // what CheckAdvertised says about it
+	}{{20, "expired"}, {13, "expires"}, {5, ""}} {
+		setupTestConfig(t)
+		s := newTestSecring()
+		pubA, secA := eccGenerate()
+		idA := s.Insert(pubA, secA)
+		s.WriteSecret(idA)
+		a, err := os.ReadFile(cfg.Files.Secring)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubB, secB := eccGenerate()
+		idB := s.Insert(pubB, secB)
+		s.WriteSecret(idB)
+		s.WritePublic(pubB, idB)
+		both, err := os.ReadFile(cfg.Files.Secring)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := string(both[len(a):])
+		now := time.Now().UTC()
+		for _, days := range []int{14, 0} {
+			b = strings.Replace(b, now.AddDate(0, 0, days).Format("2006-01-02"),
+				now.AddDate(0, 0, days-tt.behind).Format("2006-01-02"), 1)
+		}
+		if err := os.WriteFile(cfg.Files.Secring, append(a, b...), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		r := newTestSecring()
+		if err := r.ImportSecring(); err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.CheckAdvertised()
+		if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+			t.Fatalf("%d days behind: advertised key: %v, want %q", tt.behind, err, tt.want)
+		}
+		if made := ensureKey(r); made != (tt.want != "") {
+			t.Errorf("%d days behind: new key generated: %t", tt.behind, made)
+		}
+		adv, err := r.CheckAdvertised()
+		if err != nil || adv == idA || (adv == idB) != (tt.want == "") {
+			t.Errorf("%d days behind: advertising %s, %v", tt.behind, adv, err)
+		}
+		if ensureKey(r) {
+			t.Errorf("%d days behind: another new key generated", tt.behind)
+		}
+	}
+}
+
+// TestHourlyKeyCheck checks that the next key is made when it's time, not at
+// midnight only.
+func TestHourlyKeyCheck(t *testing.T) {
+	setupTestConfig(t)
+	s := newTestSecring()
+	pub, sec := eccGenerate()
+	first := s.Insert(pub, sec)
+	s.WriteSecret(first)
+	s.WritePublic(pub, first)
+	hourlyKeyCheck(s)
+	if s.Count() != 1 {
+		t.Fatal("a new key though the first one is good")
+	}
+	// As if key.txt had another key, or an old one.
+	if err := os.WriteFile(cfg.Files.Pubkey, []byte("nothing\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hourlyKeyCheck(s)
+	if id, err := s.CheckAdvertised(); err != nil || id == first {
+		t.Errorf("advertising %s (error %v), want a new key", id, err)
 	}
 }

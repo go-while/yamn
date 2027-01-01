@@ -2,12 +2,16 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"fmt"
 	"net"
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fakeNNTP serves POSTs, as a server in transit mode until MODE READER, and
@@ -106,8 +110,9 @@ func TestNewsPost(t *testing.T) {
 	msg := "Newsgroups: alt.test, alt.privacy.anon-server\nSubject: hi\n" +
 		"Control: cancel <x@y>\nApproved: me@example.org\n\nbody\n.\nend\n"
 	var ids []string
-	for range 2 {
-		del, err := postFile(t, msg)
+	// The second is the first one's name after a failed delivery.
+	for _, name := range []string{"m1", "d1-1"} {
+		del, err := postFileAs(t, name, msg)
 		if err != nil || !del {
 			t.Fatalf("del=%v err=%v", del, err)
 		}
@@ -125,6 +130,9 @@ func TestNewsPost(t *testing.T) {
 	}
 	if ids[0] == "" || ids[0] != ids[1] {
 		t.Errorf("a retry needs the same Message-ID: %q", ids)
+	}
+	if want := fmt.Sprintf("<%x@", sha256.Sum256([]byte("m1\n"+msg)))[:33]; !strings.HasPrefix(ids[0], want) {
+		t.Errorf("Message-ID %s, want %s..., as in the versions before", ids[0], want)
 	}
 	if _, err := postFileAs(t, "m2", msg); err != nil {
 		t.Fatal(err)
@@ -166,7 +174,7 @@ func TestNewsRefused(t *testing.T) {
 func TestNewsInvalidRecipient(t *testing.T) {
 	final := "240 posted"
 	got := setupNews(t, &final)
-	for _, h := range []string{"To: bob@[192.0.2.1]", "Cc: bob@exa_mple.org", "Bcc: bob@", "To: <bob@example.org"} {
+	for _, h := range []string{"To: bob@[192.0.2.1]", "Cc: bob@exa_mple.org", "Bcc: bob@", "To: <bob@example.org", "To: bob"} {
 		del, err := postFile(t, h+"\nNewsgroups: alt.test\nSubject: hi\n\nprivate\n")
 		if err == nil || !del {
 			t.Errorf("%s: del=%v err=%v, want it dropped with an error", h, del, err)
@@ -210,8 +218,16 @@ func TestNewsErrorsAndDailyLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	emailPoolFile("m2")
-	if _, err := os.Stat(name); err != nil || len(got) != 0 {
+	if _, err := os.Stat(filepath.Join(cfg.Files.Pooldir, "d1-2")); err != nil || len(got) != 0 {
 		t.Errorf("over the limit the file waits: err=%v, %d posted", err, len(got))
+	}
+	// However long it has waited, its next try comes as soon as a new one's.
+	if err := os.Rename(filepath.Join(cfg.Files.Pooldir, "d1-2"), filepath.Join(cfg.Files.Pooldir, "d9-2")); err != nil {
+		t.Fatal(err)
+	}
+	sendPoolFiles([]string{"d9-2"}, 0)
+	if left := poolFilesNames(t, cfg.Files.Pooldir, ""); !slices.Equal(left, []string{"d1-2"}) {
+		t.Errorf("the pool has %q, want d1-2", left)
 	}
 }
 
@@ -243,5 +259,24 @@ func TestNewsReplies(t *testing.T) {
 		if _, err := postFile(t, msg); err == nil || len(got) != 0 {
 			t.Errorf("reply %q: the post should have used up the limit: %v", reply, err)
 		}
+	}
+}
+
+// TestNewsGroupsCost checks that repeated groups are removed, and that a
+// message with a very long Newsgroups header doesn't keep the exit busy.
+func TestNewsGroupsCost(t *testing.T) {
+	if got := newsGroups("alt.a, alt.b,,alt.a ,alt.c"); !slices.Equal(got, []string{"alt.a", "alt.b", "alt.c"}) {
+		t.Errorf("got %q", got)
+	}
+	var b strings.Builder
+	for i := range 200000 {
+		fmt.Fprintf(&b, "%06d,", i)
+	}
+	start := time.Now()
+	if n := len(newsGroups(b.String())); n != 200000 {
+		t.Errorf("%d groups, want 200000", n)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("splitting 200000 groups took %s", d)
 	}
 }

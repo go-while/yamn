@@ -3,6 +3,7 @@ package keymgr
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,12 +36,14 @@ func (pr *pinRun) at(now time.Time, keys ...testKey) (used map[string]string, he
 	if err != nil {
 		pr.t.Fatal(err)
 	}
-	rems = dropAmbiguous(rems, func(string, ...any) {})
+	rems = dropAmbiguous(rems, pr.store, func(string, ...any) {})
 	fetched := pr.fetched
 	if fetched.IsZero() {
 		fetched = now
 	}
-	use, held, events := pr.store.check(rems, pr.mode, now, fetched)
+	seen := newSightings(1)
+	seen.add(rems, fetched)
+	use, held, events := pr.store.check(rems, pr.mode, now, seen)
 	used = make(map[string]string)
 	for _, r := range use {
 		if _, dup := used[r.name]; dup {
@@ -57,6 +60,9 @@ func (pr *pinRun) at(now time.Time, keys ...testKey) (used map[string]string, he
 }
 
 func uses(k testKey) string { return k.addr + " " + k.keyid() }
+
+// held returns the held change for k.
+func (s *PinStore) held(k testKey) *HeldChange { return s.Held[changeID(k.addr, k.keyid(), k.name)] }
 
 var pinNow = time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 
@@ -139,7 +145,7 @@ func TestPinHeld(t *testing.T) {
 		if !strings.Contains(held[c.next.name], c.want) || !strings.Contains(held[c.next.addr], c.want) {
 			t.Errorf("%s: held %q, want %q", c.name, held, c.want)
 		}
-		if len(warnings) != 1 || !strings.Contains(warnings[0], "--pin-accept "+c.next.name) {
+		if len(warnings) != 1 || !strings.Contains(warnings[0], "--pin-accept "+c.next.keyid()) {
 			t.Errorf("%s: warnings %q", c.name, warnings)
 		}
 	}
@@ -168,7 +174,7 @@ func TestPinRelease(t *testing.T) {
 	if used, _, _ := pr.at(h(1*time.Hour+10*time.Minute), pinAlphaNew); used["alpha"] != "" {
 		t.Fatal("used at once")
 	}
-	if pr.store.Held["alpha@example.org"].Sightings != 1 {
+	if pr.store.held(pinAlphaNew).Sightings != 1 {
 		t.Error("sightings 10 minutes apart counted")
 	}
 	if used, _, _ := pr.at(h(20*time.Hour), pinAlphaNew); used["alpha"] != "" {
@@ -194,8 +200,8 @@ func TestPinRelease(t *testing.T) {
 	pr = newPinRun(t, PinHold)
 	pr.at(h(0), pinAlphaOld)
 	pr.at(h(1*time.Hour), pinAlphaNew)
-	pr.store.Held["alpha@example.org"].Since = h(-30 * time.Hour) // as if the first sighting was long ago
-	pr.store.Held["alpha@example.org"].LastSighting = h(1 * time.Hour)
+	pr.store.held(pinAlphaNew).Since = h(-30 * time.Hour) // as if the first sighting was long ago
+	pr.store.held(pinAlphaNew).LastSighting = h(1 * time.Hour)
 	if used, _, _ := pr.at(h(1*time.Hour+5*time.Minute), pinAlphaNew); used["alpha"] != "" {
 		t.Fatal("released with one sighting")
 	}
@@ -261,6 +267,28 @@ func TestPinAcceptReject(t *testing.T) {
 	if len(pr.store.Held) > 0 {
 		t.Errorf("rejected change kept: %v", pr.store.Held)
 	}
+
+	// A rejected key stays held when the pinned key enters its 72-hour
+	// rotation window (48 hours left) and after it expires; a different
+	// new key in that window rotates as usual.
+	pr = newPinRun(t, PinHold)
+	pr.at(pinNow, pinAlphaOld)
+	pr.at(pinNow.Add(time.Hour), pinAlphaNew)
+	if _, err := pr.store.Reject("alpha"); err != nil {
+		t.Fatal(err)
+	}
+	nearExpiry := time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC) // 48 hours before 2026-10-29 end
+	if used, held, _ := pr.at(nearExpiry, pinAlphaNew); used["alpha"] != "" || !strings.Contains(held["alpha"], "rejected") {
+		t.Fatalf("48h before expiry: rejected key accepted: used %v held %q", used, held)
+	}
+	afterExpiry := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	if used, held, _ := pr.at(afterExpiry, pinAlphaNew); used["alpha"] != "" || !strings.Contains(held["alpha"], "rejected") {
+		t.Fatalf("after expiry: rejected key accepted: used %v held %q", used, held)
+	}
+	otherNew := testKey{name: "alpha", addr: "alpha@example.org", seed: 16, from: "2026-10-28", to: "2026-11-11"}
+	if used, held, warnings := pr.at(nearExpiry, otherNew); used["alpha"] != uses(otherNew) || len(held) > 0 || len(warnings) > 0 {
+		t.Fatalf("different new key in rotation window: used %v held %v warnings %q", used, held, warnings)
+	}
 }
 
 // TestPinRetention checks that pins of remailers no longer listed are
@@ -296,8 +324,18 @@ func TestPinStoreFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.Pins["alpha@example.org"].Keyid != pinAlphaOld.keyid() || s.Held["alpha@example.org"].Keyid != pinAlphaNew.keyid() {
+	if s.Pins["alpha@example.org"].Keyid != pinAlphaOld.keyid() || s.held(pinAlphaNew) == nil {
 		t.Errorf("loaded %+v", s)
+	}
+	// Files from before list a held change under its address.
+	old := fmt.Sprintf(`{"held":{"alpha@example.org":{"name":"alpha","address":"alpha@example.org","keyid":%q,"rejected":true}}}`,
+		pinAlphaNew.keyid())
+	os.WriteFile(pr.store.file, []byte(old), 0600)
+	if s, err = LoadPins(pr.store.file); err != nil {
+		t.Fatal(err)
+	}
+	if h := s.held(pinAlphaNew); h == nil || !h.Rejected {
+		t.Errorf("held changes of an old file: %+v", s.Held)
 	}
 	for _, bad := range []string{"{", `{"pins":{"a@b":{"address":"c@d"}}}`, `{"held":{"a@b":null}}`} {
 		os.WriteFile(pr.store.file, []byte(bad), 0600)

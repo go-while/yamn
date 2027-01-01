@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,9 +214,22 @@ func GetCfg() (*Flags, *Config) {
 	if err != nil {
 		// No logging is defined at this point so log the error to stderr
 		fmt.Fprintf(os.Stderr, "Unable to parse config file: %v\n", err)
-		os.Exit(1)
+		os.Exit(f.StartFailed())
 	}
 	return f, c
+}
+
+// exTempFail is EX_TEMPFAIL from <sysexits.h>.
+const exTempFail = 75
+
+// StartFailed returns the exit status for an error before yamn has done
+// anything.  With -R it's EX_TEMPFAIL: an MTA would return every mail to its
+// sender for any other, until the operator has found the mistake in yamn.yml.
+func (f *Flags) StartFailed() int {
+	if f.Stdin {
+		return exTempFail
+	}
+	return 1
 }
 
 // WriteConfig will write the current config to a given filename
@@ -268,8 +282,16 @@ func ParseFlags() *Flags {
 	flag.StringVar(&f.Chain, "chain", "", "Remailer chain")
 	flag.StringVar(&f.Chain, "l", "", "Remailer chain")
 	// Recipient address
-	flag.StringVar(&f.To, "to", "", "Recipient email address")
-	flag.StringVar(&f.To, "t", "", "Recipient email address")
+	to := func(addy string) error {
+		if addy == "" {
+			// From a script, say.  The message can name others.
+			return errors.New("it's empty")
+		}
+		f.To = addy
+		return nil
+	}
+	flag.Func("to", "Recipient email `address`", to)
+	flag.Func("t", "Recipient email `address`", to)
 	// Subject header
 	flag.StringVar(&f.Subject, "subject", "", "Subject header")
 	flag.StringVar(&f.Subject, "s", "", "Subject header")
@@ -308,8 +330,8 @@ func ParseFlags() *Flags {
 	flag.BoolVar(&f.Refresh, "refresh", false, "Refresh remailer stats files")
 	// Key pinning
 	flag.BoolVar(&f.Pins, "pins", false, "List the pinned remailer keys and held changes")
-	flag.StringVar(&f.PinAccept, "pin-accept", "", "Accept a remailer's held key, name or address change now")
-	flag.StringVar(&f.PinReject, "pin-reject", "", "Keep a remailer's pinned key, name and address; don't accept its held change")
+	flag.StringVar(&f.PinAccept, "pin-accept", "", "Accept a remailer's held key, name or address change now, given by its key ID")
+	flag.StringVar(&f.PinReject, "pin-reject", "", "Refuse a remailer's held change, given by its key ID; keep the pinned key, name and address")
 
 	flag.Parse()
 	// The message file, or recipient and message file, for client mode
@@ -608,12 +630,14 @@ func (f *Flags) ParseConfig() (*Config, error) {
 			}
 			c.Warnings = append(c.Warnings, unknownOptions(cfgFile, yamlBytes)...)
 		}
-		// The address goes into key.txt in lower case and next hops are
-		// compared with it, so use the one spelling everywhere.
+		// The name and address go into key.txt in lower case and stats and
+		// next hops are compared with them, so use the one spelling everywhere.
+		c.Remailer.Name = strings.ToLower(c.Remailer.Name)
 		c.Remailer.Address = strings.ToLower(c.Remailer.Address)
 		if err := c.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", cfgFile, err)
 		}
+		c.Warnings = append(c.Warnings, c.mailWarnings(cfgFile)...)
 	}
 	c.setBaseDir(f, cfgFile)
 	c.resolvePaths(c.BaseDir)
@@ -642,6 +666,30 @@ func unknownOptions(name string, data []byte) (warnings []string) {
 	return
 }
 
+// mailWarnings returns warnings about mail settings that are valid, but
+// show others more than their author may expect.
+func (c *Config) mailWarnings(cfgFile string) (warnings []string) {
+	m := c.Mail
+	if (m.SMTPRelay != DefaultSMTPRelay || m.Username != "") &&
+		m.MXRelay && !m.Sendmail && !m.Outfile && strings.TrimSpace(m.Pipe) == "" {
+		warnings = append(warnings, "mail.smtp_relay isn't used: with "+
+			"mx_relay on, mail goes from this machine directly to the "+
+			"receiving mail servers, which see its address. Set mx_relay "+
+			"to false to send through the relay.")
+	}
+	if m.Password != "" || c.News.Password != "" {
+		// Only a file open to all users: a group may be meant to read it.
+		// Windows has no such permissions, and Go reports all as set.
+		info, err := os.Stat(cfgFile)
+		if err == nil && runtime.GOOS != "windows" && info.Mode().Perm()&0004 != 0 {
+			warnings = append(warnings, fmt.Sprintf(
+				"%s holds a password, and every user of this machine can "+
+					"read it. Run: chmod 600 %s", cfgFile, cfgFile))
+		}
+	}
+	return
+}
+
 // validate checks the values that would make yamn fail or panic later.
 func (c *Config) validate() error {
 	var errs []error
@@ -659,6 +707,8 @@ func (c *Config) validate() error {
 	check(c.Urls.KeyQuorum >= 1, "urls.key_quorum must be at least 1, not %d", c.Urls.KeyQuorum)
 	check(slices.Contains([]string{"hold", "warn", "off"}, c.Urls.KeyPinning),
 		"urls.key_pinning must be hold, warn or off, not %q", c.Urls.KeyPinning)
+	check(c.Files.Keypins != "" || c.Urls.KeyPinning == "off",
+		"files.keypins is empty; to do without key pinning, set urls.key_pinning to off")
 	errs = append(errs, c.checkPingerKeys()...)
 	if c.Mail.TorSocks != "" {
 		host, port, err := net.SplitHostPort(c.Mail.TorSocks)

@@ -17,9 +17,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Masterminds/log-go"
@@ -34,8 +34,10 @@ var newsDropHeaders = []string{
 
 // newsGroups splits a Newsgroups or Followup-To value into group names.
 func newsGroups(value string) (groups []string) {
+	seen := make(map[string]bool) // A message can name very many groups
 	for _, g := range strings.Split(value, ",") {
-		if g = strings.TrimSpace(g); g != "" && !slices.Contains(groups, g) {
+		if g = strings.TrimSpace(g); g != "" && !seen[g] {
+			seen[g] = true
 			groups = append(groups, g)
 		}
 	}
@@ -107,13 +109,21 @@ func newsArticle(h mail.Header) error {
 	return nil
 }
 
-// newsMessageID derives the Message-ID from the pool file, so that a retry
-// after a lost reply can't post the article a second time.  The file's random
-// name keeps apart two messages that are otherwise the same.
-func newsMessageID(filename string, content []byte) string {
-	sum := sha256.Sum256(append([]byte(filepath.Base(filename)+"\n"), content...))
+// poolMessageID derives the Message-ID from the pool file, so that a retry
+// after a lost reply can't post the article a second time.  The file's first
+// name, whose random part a retry keeps, keeps apart two messages that are
+// otherwise the same.
+func poolMessageID(filename string, content []byte) string {
+	_, random := splitPoolName(filepath.Base(filename))
+	sum := sha256.Sum256(append([]byte("m"+random+"\n"), content...))
 	return fmt.Sprintf("<%x@%s>", sum[:16], mailDomain())
 }
+
+// errNewsLimit keeps an article that came after news.max_per_day others.
+var errNewsLimit = safeErrorf("news.max_per_day is reached")
+
+// newsLimitDay is the last day on which the limit was reached and logged.
+var newsLimitDay atomic.Value
 
 // postPoolMessage posts the pool file filename, parsed as msg, to the news
 // server.  delFlag says whether the file is done with.
@@ -121,7 +131,7 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 	if aerr := newsArticle(msg.Header); aerr != nil {
 		return true, safeErrorf("%s: not posting: %w", filename, aerr)
 	}
-	msg.Header["Message-Id"] = []string{newsMessageID(filename, content)}
+	msg.Header["Message-Id"] = []string{poolMessageID(filename, content)}
 	article := assemble(*msg)
 	// The size as sent, with CR LF line ends.
 	size := len(article) + bytes.Count(article, []byte("\n")) - bytes.Count(article, []byte("\r\n"))
@@ -136,8 +146,10 @@ func postPoolMessage(filename string, content []byte, msg *mail.Message) (delFla
 		return false, safeErrorf("%s: not posting: %w", filename, err)
 	}
 	if !ok {
-		// An error, or emailPoolFile would delete the file.
-		return false, safeErrorf("%s: news.max_per_day of %d reached", filename, cfg.News.MaxPerDay)
+		if newsLimitDay.Swap(day) != day {
+			log.Warnf("news.max_per_day of %d is reached: more articles wait for the next day (UTC)", cfg.News.MaxPerDay)
+		}
+		return false, errNewsLimit
 	}
 	maybePosted, err := nntpPost(article)
 	if err != nil {

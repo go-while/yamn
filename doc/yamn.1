@@ -91,8 +91,14 @@ Use the defined chain to route the message through the Yamn network.  Random
 nodes can be selected with asterisks. E.g. --chain="*,*,*".
 A random node is never a remailer used within
 .B stats.distance
-hops of it, including the named ones.
+hops of it, including the named ones.  Each copy's first remailer is chosen
+once for all its chunks, so that a long message doesn't show its sender to
+most of them.
 If multiple copies are specified, all copies must share a common exit remailer.
+A middle remailer as the last hop only forwards single-packet messages to a
+random exit; messages of more than one chunk require an exit remailer (or
+.BR * )
+as the last hop.
 .TP
 .B "-m, --mail"
 Operate in client mode and inject a plain-text message into the Yamn pool.
@@ -115,6 +121,8 @@ replies per address is kept in the file
 in the pool directory, so it also holds across runs.
 A remailer sends at most 2048 such replies per UTC day in all, and at most
 32 to one mailbox (the address without its +tag).
+The first 64 and 8 are free at once, the others one by one over the day, so a
+few forged requests can't keep a pinger from getting the remailer's key.
 .TP
 .B "--meminfo"
 In server mode, log the process's memory use when it starts and with the
@@ -128,24 +136,32 @@ List the pinned remailer keys and the changes held by key pinning (see
 .BR "Key pinning" ),
 and exit.
 .TP
-.B "--pin-accept=\fIname"
-Accept the held change of the remailer
-.I name
-(or address) now: its new key, name or address is pinned and used.  Do this
-after checking the change with the remailer's operator.
+.B "--pin-accept=\fIkey"
+Accept the held change with the key ID
+.I key
+now: the new key, name or address is pinned and used.  Do this after checking
+the key ID with the remailer's operator.  A remailer's name or address does
+too if only one change is held for it.
 .TP
-.B "--pin-reject=\fIname"
-Keep the pinned key, name and address of the remailer
-.I name
-(or address).  Its held change isn't accepted automatically; it is
-forgotten once it hasn't been published for 30 days.
+.B "--pin-reject=\fIkey"
+Refuse the held change with the key ID
+.I key
+(or for a name or address, as above) and keep what is pinned.  The change is
+never accepted automatically, and unless key pinning only warns, neither is
+another unexpected one for the same name or address.  The refusal is
+forgotten once the change hasn't been published for 30 days.
 .TP
 .B "-R, --read-mail"
 Read an incoming mail from STDIN and store it in the remailer's Maildir, as an
-MTA would deliver it.  STDIN may also hold an mbox of several mails, such as
-the output of
+MTA would deliver it, without the "From sender date" line that some MTAs put
+before it.  Of a mail over 1 MB only the first 1 MB is stored.  STDIN may also
+hold the output of
 .BR --stdout ,
-which is split into one Maildir message per mail.
+which is split into one Maildir message per mail.  If reading STDIN or storing
+the mail (or part of that output) fails, or yamn can't start, because of a
+mistake in yamn.yml for example, it exits with status 75
+.RB ( EX_TEMPFAIL )
+so the MTA retries instead of bouncing.
 .TP
 .B "--refresh"
 Download the public keyring and statistics now (from
@@ -185,9 +201,19 @@ Flush the outbound pool.  Useful for client mode and remailer testing but
 should not be used on an in-production remailer.  Only one process sends from
 a pool at a time (it locks
 .IR pooldir /.lock);
-if another one, such as a remailer started with
-.BR --daemon ,
-is sending, nothing is flushed.
+while another client is sending, or a remailer started with
+.BR --daemon
+runs, yamn waits up to a minute and then gives up: a client with exit status 1,
+a remailer with a warning.
+With
+.B "remailer.daemon: true"
+in the config yamn only warns and leaves the pool to the daemon, as flushing it
+would undo the mixing.
+.IP
+A client's mails that have waited for more than 11 days are deleted, not sent:
+remailers refuse old packets.  The dates in a packet are close to when it was
+encrypted, so send within a day or two, or the remailers it passes can tell it
+from the others.
 .TP
 .B "--stdout"
 Write the encrypted mails to STDOUT instead of storing them in the Pool, so
@@ -202,7 +228,7 @@ Read encrypted mails from STDIN, as written by
 and store them in the Pool, to be sent with
 .BR -S .
 STDIN may hold an mbox or a single mail.  Each mail must carry a valid yamn
-packet; others are reported and skipped.  This allows encrypting a message on
+packet; others are reported and skipped, and yamn exits with 1 in the end.  This allows encrypting a message on
 one machine and sending it from another, which never sees the plaintext:
 .B "yamn -m --stdout < msg > out.mbox"
 on the first,
@@ -210,8 +236,12 @@ on the first,
 on the second.
 .TP
 .B "-t, --to=\fIuser@host"
-Specify a recipient for the message.  If this option isn't defined, the recipient
-is expected to be included in the message itself.
+Specify a recipient for the message.  yamn refuses a recipient that isn't a mail
+address, and one or a subject with a line break in it.  If this option isn't
+defined, the recipient
+is expected to be included in the message itself.  Put it there on a machine
+with other users: they can see the arguments of running programs, a recipient
+or subject among them.
 .TP
 .B "-V, --version"
 Print the version and exit.  Versions of this fork are the upstream
@@ -225,13 +255,37 @@ In client mode
 yamn exits with 0 when the whole message was pooled (or written with
 .BR --stdout ),
 and with 1 when it was refused: for example an unknown remailer or a chain
-that can't be built, no To, Cc or Bcc address, or more than two arguments.
+that can't be built, no valid address in To, Cc or Bcc and no Newsgroups
+header, or more than two arguments.
 Every chunk and copy is encrypted before the first one is pooled, so after
-an error nothing of the message is sent.  A dummy message that can't be
+such an error nothing of the message is sent.  A dummy message that can't be
 built only gives a warning.
+.PP
+A client also exits with 1 when
+.B -S
+deleted mails from the pool because they were too old or a server refused them
+for good, or sent nothing because another process was sending.  That one may have
+sent the message, too;
+.B -S
+alone sends what is still in the pool.  Mails that wait for another try only give a warning.  A wrong
+option, an empty
+.B --to
+too, gives 2, and so does a message file, recipient, subject or chain that
+belongs to no message, as
+.B --mail
+is missing (a chain can also be for
+.BR --dummy ).
+.PP
+With
+.BR -R / --read-mail ,
+yamn exits with 0 when all mail was stored, with 75
+.RB ( EX_TEMPFAIL )
+when reading STDIN or storing any mail in the Maildir fails (including part
+of an mbox), and on configuration or startup errors, and with 2 for a wrong
+option.
 .SH RUNNING YAMN
 yamn refuses to run as root, and on Windows as an administrator (run as
-administrator, as SYSTEM, or with UAC off), and exits with 1; only
+administrator, as SYSTEM, or with UAC off), and exits with 1 (with -R 75); only
 .B --version
 works.  Under Wine it can't tell, and runs.  It never needs those rights: it listens on no port and only
 writes its own files.  A remailer reads mail sent by anyone, so a bug in
@@ -254,6 +308,54 @@ or with
 in its systemd unit.  A remailer that ran as root before needs its files
 handed over first, e.g.
 .BR "chown -R yamn: /var/lib/yamn" .
+.PP
+A remailer running as a daemon
+.RB ( -D
+or
+.BR remailer.daemon )
+stops cleanly on
+.B SIGTERM
+or
+.BR SIGINT :
+it finishes the incoming packet it is working on and starts no other, starts
+no other pool file, domain or MX host, waits up to 15 seconds for active
+deliveries to finish, closes its databases and exits with 0.  Unsent mail
+stays in the pool, with recipients already delivered to noted.  A second
+signal stops it immediately.  With
+.B general.logtofile
+it opens its log file again on
+.BR SIGHUP ,
+for logrotate, which can send that after renaming the file; without
+.B logtofile
+the signal ends it at once.  Single runs and the client keep the default
+signal handling.
+.SS Backups and moving
+A remailer's keys
+.RI ( secring.mix ),
+its list of processed packets
+.RI ( idlog )
+and its pool belong together.  When you move a remailer, stop it first and take
+its whole directory along.
+.PP
+Don't bring back
+.I idlog
+or
+.I pool
+from a backup, nor delete
+.IR idlog .
+Without its last entries, packets of the last
+.B remailer.max_age
+days (14) go through a second time, and whoever kept a copy of one can send it
+again and see where it goes.  An old pool sends its messages again.  If the list
+is lost or damaged, the only remedy is new keys: move
+.I secring.mix
+and
+.I key.txt
+away together with
+.IR idlog ,
+and yamn makes new ones at its next start.  Mail that is still on its way with an
+old key is lost then, and until the pingers have the new key, a day or so, the
+remailer gets none.
 .SH CONFIGURATION
 yamn reads a YAML configuration file.  It uses the first one it finds of:
 .IP 1. 4
@@ -365,13 +467,13 @@ destination block list.  A message with more recipients is not delivered, so
 one anonymous message can't be fanned out to hundreds of addresses.  The limit
 is announced in the
 .B remailer-conf
-reply.
+reply.  Neither is one with more than 64 kB of headers.
 .SS News posting
 An exit with
 .B news.server
 set posts a message that has a
 .B Newsgroups
-header and no To, Cc or Bcc address to that server over NNTP, with TLS unless
+header and nobody in To, Cc or Bcc to that server over NNTP, with TLS unless
 .B news.tls
 is false.  A message with mail recipients is mailed as before.  Every group in
 .B Newsgroups
@@ -443,6 +545,17 @@ domain is refused.  This refusal is part of SMTP delivery: with
 or
 .BR mail.outfile ,
 the recipients are handed on as before, without it.
+.PP
+.B mail.tor_socks
+is for .onion hosts only.  Mail to other hosts, a client's to its first
+remailer included, doesn't go through Tor, and neither do downloads of the
+keyring and stats, unless the environment variable
+.B HTTPS_PROXY
+is set, to
+.I socks5h://127.0.0.1:9050
+for example.  yamn uses it for http URLs, too, unless
+.B HTTP_PROXY
+names another proxy for them.
 .SS Several pingers
 By default the keyring and statistics come from a single pinger
 .RB ( urls.pubring
@@ -475,17 +588,22 @@ publish.  On a tie, the more cautious value is used: middleman rather than
 exit, the later valid-from and the earlier valid-until date.
 .IP \(bu 2
 A remailer name must belong to one address; if pingers disagree on that, the
-address published by more pingers is used.
+address the name is pinned to is used (see
+.BR "Key pinning" ),
+or else the one published by more pingers, and after a tie none.
 .IP \(bu 2
 A remailer's statistics are the median of the pingers whose
 .I mlist2.txt
 is at most
 .B stats.stale_hours
-old.  They must come from as many pingers as a key; if fewer fresh ones list
-the remailer, older ones fill in, newest first, and without enough of them the
-remailer gets no statistics (so it isn't chosen at random).  Statistics dated
+old.  They must come from as many pingers as a key.  If fewer than
+2\(mu\fBkey_quorum\fR\-1 fresh ones list the remailer (3 by default), older ones
+fill in, newest first: then a wrong pinger can't move the median beyond the
+values of the others.  With only two pingers it can.  Without enough of them the
+remailer gets no statistics (so it isn't chosen at random, unless a remailer
+finds no other and drops its limits for a dummy or a random hop).  Statistics dated
 more than an hour in the future aren't used.  The merged file carries the
-oldest Generated time used.
+oldest Generated time of the pingers needed for the quorum.
 If every pinger's statistics are older than that, yamn warns.
 .PP
 Disagreements between pingers are logged (loglevel info), problems with a
@@ -519,20 +637,35 @@ With
 .B "urls.key_pinning: hold"
 (the default), the remailer isn't used while such a change is held: it isn't
 chosen at random, a chain that names it fails, and yamn warns (a remailer
-once a day).  If the keyring still lists the remembered key, that one is
+once a day).  A middle remailer still forwards already-encrypted packets to a
+held or expired next hop listed in the keyring, as forwarding doesn't use its
+key.  (A keyring merged from
+.B urls.pingers
+doesn't list expired keys unless
+.B stats.use_expired
+is set.)  If the keyring, or
+.B urls.key_quorum
+of several pingers, still lists the remembered key, that one is
 used.  The change is accepted after 24 hours if it was seen again at least
 30 minutes after it first appeared and the remembered key or name hasn't
 come back since: while the real remailer still answers the pingers, they
-switch between its key and a forged one, and the forged one stays held.
+switch between its key and a forged one, and the forged one stays held.  With
+several pingers, seen again means new downloads from
+.B urls.key_quorum
+of them that have the change, and it stays held while any of them still lists
+the remembered key, until that expires or, for a new key, until it is a normal
+rotation.  Another name or address isn't accepted either while
+.B urls.key_quorum
+of them list the remembered name at the remembered address, whatever the key.
 .B "yamn --pin-accept"
 accepts a change at once,
 .B "--pin-reject"
-keeps the old pin, and
+refuses it for good, and
 .B "--pins"
 lists both.
 .PP
 .B "key_pinning: warn"
-only warns and uses the new key;
+only warns and uses the new key, unless you refused it;
 .B off
 doesn't check.  The first keyring yamn sees is trusted as it is.  A
 remailer that really changes its key early, for example after losing its

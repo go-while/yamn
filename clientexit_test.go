@@ -1,11 +1,14 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -135,6 +138,27 @@ func TestHasRecipient(t *testing.T) {
 	}
 }
 
+// TestClientEmptyRecipient checks that a recipient argument that is empty, as
+// from a script with a variable that isn't set, is refused: the message would
+// go to the address in its own To header.
+func TestClientEmptyRecipient(t *testing.T) {
+	if dir := os.Getenv("YAMN_EXIT_CHILD"); dir != "" {
+		_, exit := setupRoundTrip(t)
+		cfg.Urls.Fetch = false
+		cfg.Files.Pooldir = dir
+		flag.Chain = exit.address
+		flag.Copies = 1
+		clientExitMessage(t, "To: alice@example.invalid\n\nHello\n")
+		flag.Args = []string{"", flag.Args[0]}
+		mixprep()
+		os.Exit(0)
+	}
+	out, pooled, err := clientExitChild(t, "TestClientEmptyRecipient")
+	if err == nil || pooled != 0 || !strings.Contains(out, "recipient is empty") {
+		t.Errorf("want exit status 1 and nothing pooled, got %v, %d pooled\n%s", err, pooled, out)
+	}
+}
+
 // TestClientTooManyArgs checks that a third argument is an error instead
 // of being ignored.
 func TestClientTooManyArgs(t *testing.T) {
@@ -175,6 +199,26 @@ func TestParseChain(t *testing.T) {
 	}
 }
 
+type failReader struct{}
+
+func (failReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+// TestClientBodyReadError checks that a read error while reading the message
+// body ends the client with exit status 1 instead of sending a truncated
+// message.
+func TestClientBodyReadError(t *testing.T) {
+	if os.Getenv("YAMN_EXIT_CHILD") != "" {
+		setupTestConfig(t)
+		r := io.MultiReader(strings.NewReader("To: alice@example.invalid\n\nfirst part"), failReader{})
+		_ = readMessage(r, "test")
+		os.Exit(0)
+	}
+	out, _, err := clientExitChild(t, "TestClientBodyReadError")
+	if err == nil || !strings.Contains(out, "Error reading message") {
+		t.Errorf("Body read error: want exit status 1 with error message, got %v\n%s", err, out)
+	}
+}
+
 // TestClientChainWithSpaces sends a message with --chain "*, exit".
 func TestClientChainWithSpaces(t *testing.T) {
 	_, exits := setupRandomExits(t)
@@ -186,5 +230,77 @@ func TestClientChainWithSpaces(t *testing.T) {
 	mixprep()
 	if n := len(poolFiles(t, cfg.Files.Pooldir, "m")); n != 1 {
 		t.Errorf("Chain with a space: %d packets pooled, want 1", n)
+	}
+}
+
+// TestClientNamedMiddleMultiChunk checks that a multi-chunk message whose
+// last hop is a named middle remailer is refused before anything is pooled,
+// while a single-chunk message to the same middle remailer is still pooled.
+func TestClientNamedMiddleMultiChunk(t *testing.T) {
+	if dir := os.Getenv("YAMN_EXIT_CHILD"); dir != "" {
+		middle, _ := setupRandomExits(t)
+		cfg.Urls.Fetch = false
+		cfg.Files.Pooldir = dir
+		flag.Chain = middle.name
+		flag.Copies = 1
+		clientExitMessage(t, "To: alice@example.invalid\n\n"+strings.Repeat("x", maxFragLength))
+		mixprep()
+		os.Exit(0)
+	}
+	out, pooled, err := clientExitChild(t, "TestClientNamedMiddleMultiChunk")
+	if err == nil || pooled != 0 || !strings.Contains(out, "middle") {
+		t.Errorf("Multi-chunk to named middle: want exit status 1, nothing pooled and hop named, got %v, %d pooled\n%s", err, pooled, out)
+	}
+
+	middle, _ := setupRandomExits(t)
+	cfg.Urls.Fetch = false
+	cfg.Files.Pooldir = t.TempDir()
+	flag.Chain = middle.name
+	flag.Copies = 1
+	clientExitMessage(t, "To: alice@example.invalid\n\nshort\n")
+	mixprep()
+	if n := len(poolFiles(t, cfg.Files.Pooldir, "m")); n != 1 {
+		t.Errorf("Single chunk to named middle: %d packets pooled, want 1", n)
+	}
+}
+
+// TestClientRecipientExitStatus checks that the client refuses recipients
+// that aren't addresses, instead of leaving them to an exit, which could post
+// the message as news, and a line break in --to or --subject, which would
+// start another header.
+func TestClientRecipientExitStatus(t *testing.T) {
+	const news = "Newsgroups: alt.test\n"
+	tests := []struct {
+		to, subject, headers string
+		ok                   bool
+	}{
+		{"alice@example.invalid", "hi", news, true},
+		{"", "", news, true},
+		{"", "", news + "To: undisclosed-recipients:;\n", true},
+		{"bob", "", news, false},
+		{"", "", news + "To: bob\n", false},
+		{"alice@example.invalid\nBcc: eve@example.invalid", "", "", false},
+		{"alice@example.invalid", "hi\nBcc: eve@example.invalid", "", false},
+	}
+	if dir := os.Getenv("YAMN_EXIT_CHILD"); dir != "" {
+		setupRandomExits(t)
+		cfg.Urls.Fetch = false
+		cfg.Files.Pooldir = dir
+		flag.Copies = 1
+		n, _ := strconv.Atoi(os.Getenv("YAMN_EXIT_CASE"))
+		flag.To, flag.Subject = tests[n].to, tests[n].subject
+		clientExitMessage(t, tests[n].headers+"\nprivate\n")
+		mixprep()
+		os.Exit(0)
+	}
+	for i, tt := range tests {
+		t.Setenv("YAMN_EXIT_CASE", strconv.Itoa(i))
+		out, pooled, err := clientExitChild(t, "TestClientRecipientExitStatus")
+		if (err == nil) != tt.ok || (pooled == 1) != tt.ok {
+			t.Errorf("%+v: exit %v, %d pooled\n%s", tt, err, pooled, out)
+		}
+		if tt.to == "bob" && !strings.Contains(out, `"bob"`) {
+			t.Errorf("%+v: the error doesn't name the recipient: %s", tt, out)
+		}
 	}
 }

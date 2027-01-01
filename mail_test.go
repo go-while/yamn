@@ -77,16 +77,18 @@ type fakeSMTP struct {
 	ln        net.Listener
 	tlsConf   *tls.Config // nil: STARTTLS is not offered
 	offerAuth bool
-	stall     string            // "greeting" or "MAIL": stop responding at that point
+	stall     string            // "greeting", "MAIL" or "DATA": stop responding there
 	closed    chan struct{}     // closed when a stalled client hangs up
 	rcptReply map[string]string // RCPT replies by address (default "250 OK")
 	dataReply string            // reply after the message (default "250 Queued")
+	extras    []string          // more extensions to offer
 
 	mu        sync.Mutex
 	usedTLS   bool
 	usedAuth  bool
 	delivered bool
 	helo      string     // name given with EHLO or HELO
+	mailFrom  string     // the last MAIL command
 	rcpts     []string   // RCPT TO addresses
 	sessions  [][]string // accepted recipients of each delivered message
 	dialed    []string   // addresses the client dialed
@@ -153,6 +155,7 @@ func (s *fakeSMTP) serve(conn net.Conn) {
 			if s.offerAuth {
 				lines = append(lines, "AUTH PLAIN")
 			}
+			lines = append(lines, s.extras...)
 			for i, l := range lines {
 				sep := "-"
 				if i == len(lines)-1 {
@@ -177,7 +180,7 @@ func (s *fakeSMTP) serve(conn net.Conn) {
 			s.usedAuth = true
 			s.mu.Unlock()
 			tp.PrintfLine("235 Authenticated")
-		case strings.HasPrefix(cmd, "MAIL") && s.stall == "MAIL":
+		case strings.HasPrefix(cmd, "MAIL") && s.stall == "MAIL", cmd == "DATA" && s.stall == "DATA":
 			s.waitForHangup(conn)
 			return
 		case strings.HasPrefix(cmd, "RCPT"):
@@ -195,6 +198,9 @@ func (s *fakeSMTP) serve(conn net.Conn) {
 			tp.PrintfLine("%s", reply)
 		case strings.HasPrefix(cmd, "MAIL"):
 			accepted = nil
+			s.mu.Lock()
+			s.mailFrom = line
+			s.mu.Unlock()
 			tp.PrintfLine("250 OK")
 		case cmd == "DATA":
 			tp.PrintfLine("354 Go ahead")
@@ -439,7 +445,7 @@ func TestIsLoopbackHost(t *testing.T) {
 // its greeting or in the middle of the session, makes smtpSend give up after
 // smtpTimeout and close the connection.
 func TestSmtpSendTimeout(t *testing.T) {
-	for _, stall := range []string{"greeting", "MAIL"} {
+	for _, stall := range []string{"greeting", "MAIL", "DATA"} {
 		t.Run("stall at "+stall, func(t *testing.T) {
 			setupTestConfig(t)
 			cfg.Mail.SMTPRelay = "localhost"

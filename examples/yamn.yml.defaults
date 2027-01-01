@@ -58,11 +58,13 @@ files:
     logfile: yamn.log
     # Destination block list: addresses that must not receive mail from this
     # exit, nor replies to remailer-* requests. One address, "@domain" or
-    # "@*.domain" per line, "#" starts a comment. "@example.com" blocks only
-    # that domain, "@*.example.com" only its subdomains (list both to block
-    # all). Blocking "user@domain" also blocks "user+tag@domain", and blocking
+    # "@*.domain" per line; a line can start with "#" for a comment, or have
+    # one after the entry and a space. "@example.com" blocks only that domain,
+    # "@*.example.com" only its subdomains (list both to block all). Blocking
+    # "user@domain" also blocks "user+tag@domain", and blocking
     # a ".onion" address or domain also matches its subdomains. Read for every
-    # message, so edits apply immediately. A missing file blocks nobody.
+    # message, so edits apply immediately. A missing file blocks nobody. A
+    # remailer warns about lines that can't match any address.
     dest_block: dest.blk
     # Remailer keys, names and addresses as first seen, and changes held by
     # urls.key_pinning. Written by yamn; list it with "yamn --pins".
@@ -89,7 +91,7 @@ urls:
     # mlist2.txt.<name>. A key is only used if key_quorum pingers publish it,
     # so one wrong or compromised pinger can't add or replace a key. Stats
     # are the median of the pingers' whose stats are at most
-    # stats.stale_hours old, older ones filling in up to key_quorum. See
+    # stats.stale_hours old, older ones filling in up to 2*key_quorum-1. See
     # yamn.yml.client for an example. An entry can also list the pinger's
     # minisign public keys in "keys", as in pinger_keys below. Then its copy
     # only counts while the signature stored with it (<file>.minisig) has
@@ -105,7 +107,7 @@ urls:
     # name with another address, an address under another name) can come
     # from a forged key reply to the pingers. With hold, the remailer isn't
     # used until the change has been published for 24 hours, seen twice and
-    # the old key hasn't come back; "yamn --pin-accept NAME" accepts it at
+    # the old key hasn't come back; "yamn --pin-accept KEY" accepts it at
     # once. warn only logs the change; off doesn't check.
     key_pinning: hold
     # The pinger's minisign public keys (the base64 line of its pinger.pub,
@@ -150,12 +152,16 @@ mail:
     # hosts it allows; yamn warns if it would be used.
     smtp_relay: fleegle.mixmin.net
     smtp_port: "587"
-    # Deliver directly to the MX of each recipient domain, one SMTP session
-    # per domain, so each server only sees its own recipients. A domain
+    # Deliver directly to the MX of each recipient domain, in separate SMTP
+    # sessions, so each server only sees its own recipients. A domain
     # without MX records gets the mail at its own address; one with a null
-    # MX, or that doesn't exist, can't receive mail. If DNS fails or a
-    # server defers some recipients (4xx), the message stays in the pool for
-    # them only: the pool file notes who already has it.
+    # MX, or that doesn't exist, can't receive mail. If a server can't be
+    # reached or defers some recipients (4xx), the domain's next MX hosts are
+    # tried for them, up to 3 in all. If that or DNS fails, the message stays
+    # in the pool for those recipients only: the pool file notes who already
+    # has it. An exit is better off with a mail server of its own as
+    # smtp_relay: many messages to servers that never answer would hold up
+    # the others here, while a mail server queues them.
     mx_relay: true
     # Tor SOCKS port (host:port, e.g. 127.0.0.1:9050) for mail to .onion
     # hosts. Mail to user@<v3 address>.onion then goes to that onion service
@@ -173,7 +179,8 @@ mail:
     onion_relay: false
     # Envelope sender; empty means remailer.address
     sender: ""
-    # SMTP login for the relay (only ever sent to smtp_relay, never to an MX)
+    # SMTP login for the relay (only ever sent to smtp_relay, never to an MX).
+    # yamn warns if other users can read a file with a password (chmod 600).
     username: ""
     password: ""
     # From name and address on mail delivered by an exit
@@ -193,11 +200,12 @@ mail:
     # removes From and Reply-To (see --keep-from and --keep-reply-to).
     allow_headers: []
     # Most recipients (To, Cc and Bcc, after the block list) an exit mails a
-    # message to. A message with more is not delivered. 0 means no limit.
+    # message to. A message with more is not delivered, nor one with over 64 kB
+    # in these headers. 0 means no limit.
     max_recipients: 10
 
 # News posting by an exit (off without a server). A message with a Newsgroups
-# header and no To, Cc or Bcc address is posted over NNTP.
+# header and nobody in To, Cc or Bcc is posted over NNTP.
 news:
     # host:port, e.g. news.example.net:563; a .onion host goes through
     # mail.tor_socks
@@ -231,8 +239,8 @@ stats:
     # Don't reuse a remailer within this many hops of the chain
     distance: 2
     # Warn if the stats are older than this many hours. Older stats are still
-    # used; with several pingers, only where fewer than urls.key_quorum of them
-    # have stats within this age for a remailer.
+    # used; with several pingers, only where fewer than 2*urls.key_quorum-1 of
+    # them have stats within this age for a remailer.
     stale_hours: 24
     # Also consider remailers whose keys have expired
     use_expired: false
@@ -241,26 +249,36 @@ stats:
 pool:
     # Messages kept in the pool before any are sent
     size: 5
-    # Percentage of the pool sent per batch
+    # Percentage of the pool considered per batch; each of those messages is
+    # then sent with about the same probability, so with 65 about 42 percent
+    # of a large pool leave per batch, and fewer of a small one.
     rate: 65
     # Minimum number of messages to consider sending
     min_send: 5
     # Seconds between pool runs in daemon mode (at least 120). Each run also
-    # sends the waiting remailer-* replies (one attempt each, not mixed). Up
-    # to 4 files are sent at the same time, so a slow mail server doesn't
-    # hold up the others.
+    # sends the waiting remailer-* replies (one attempt each, not mixed).
+    # Several files are sent at the same time (up to 20 with direct delivery or
+    # tor_socks, else 4, and as many of those tried again), so a slow mail
+    # server doesn't hold up the others.
     loop: 300
-    # Delete outbound messages older than this many days. Messages are
-    # retried until then after a temporary failure (4xx reply, network or DNS
-    # error). A permanent (5xx) rejection by the recipient's own mail server
-    # deletes the message at once; recipients rejected with 5xx are skipped
-    # and the others still get it. Through smtp_relay, only an address error
-    # (5.1.x) counts as permanent; other 5xx replies there (e.g. relaying
-    # denied) are retried.
+    # Delete outbound messages older than this many days (a client's after 11
+    # at the latest, as remailers refuse older packets). Messages are retried
+    # until then after a temporary failure (4xx reply, network or DNS error):
+    # after 15 minutes, after 30, then every hour, and after nine failures
+    # every four hours. They have left the mix then and don't count for size
+    # and min_send. A permanent (5xx) rejection by the recipient's own mail
+    # server deletes the message at once; recipients rejected with 5xx are
+    # skipped and the others still get it. Through smtp_relay, only an address
+    # error (5.1.x) counts as permanent, but not one about the sender's address
+    # (5.1.7, 5.1.8); other 5xx replies there (e.g. relaying denied) are retried.
+    # Expired messages are also removed while the pool is too small to send.
+    # At most 1 GB of messages (100000) wait for another try; over that, those
+    # with the most failed tries are deleted.
     max_age: 28
     # Delete mail in Maildir/.rejected (incoming mail that isn't a yamn
     # message) older than this many days. Bounces there can quote messages
-    # this exit delivered, so they aren't kept long.
+    # this exit delivered, so they aren't kept long. At most 10000 mails and
+    # 256 MB are kept, the newest.
     rejected_age: 7
 
 remailer:
@@ -269,7 +287,8 @@ remailer:
     # The remailer's email address; has to be a real address
     address: mix@nowhere.invalid
     # Deliver messages to final recipients. A middle remailer (false) forwards
-    # them to a random exit instead.
+    # single-packet messages to a random exit instead (multi-chunk messages
+    # need an exit remailer as the last hop).
     exit: false
     # Largest message an exit delivers, in kB; 0 means no limit
     max_size: 0

@@ -17,7 +17,21 @@ func TestValidRecipient(t *testing.T) {
 		"root@mail.localhost":              false,
 		"root@a.b.Localhost":               false,
 		"alice@notlocalhost":               true,
-		"alice@localhost.example.invalid":  true,
+		"root@localhost.example.invalid":   false,
+		"root@localhost.localdomain":       false,
+		"root@localhost4":                  false,
+		"root@Localhost6.localdomain6":     false,
+		"root@ip6-localhost":               false,
+		"root@ip6-loopback":                false,
+		"root@127.0.0.1":                   false,
+		"root@127.1":                       false,
+		"root@2130706433":                  false,
+		"root@0x7f.1":                      false,
+		"root@0x7f000001":                  false,
+		"root@0.0.0.0":                     false,
+		"alice@192.0.2.1":                  true,
+		"alice@mailhost":                   true,
+		"alice@1und1.example":              true,
 		"":                                 false,
 		"alice":                            false,
 		"@example.invalid":                 false,
@@ -117,5 +131,16 @@ func TestUniqueAddresses(t *testing.T) {
 	want := []string{"Bob@Example.invalid", "carol@example.invalid"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestFullName(t *testing.T) {
+	for host, want := range map[string]string{
+		"mx.example.org": "mx.example.org.", "mx.example.org.": "mx.example.org.",
+		"mailhost": "mailhost", "192.0.2.1": "192.0.2.1", "2001:db8::1": "2001:db8::1",
+	} {
+		if got := fullName(host); got != want {
+			t.Errorf("fullName(%q) = %q, want %q", host, got, want)
+		}
 	}
 }

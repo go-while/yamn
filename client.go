@@ -54,15 +54,16 @@ func readMessage(r io.Reader, name string) []byte {
 		fmt.Fprintf(os.Stderr, "%s: Malformed mail message\n", name)
 		os.Exit(1)
 	}
+	if strings.ContainsAny(flag.To+flag.Subject, "\r\n\x00") {
+		// It would start another header in the message, a Bcc for example.
+		fmt.Fprintln(os.Stderr, "The recipient and the subject can't have a line break in them")
+		os.Exit(1)
+	}
 	if flag.To != "" {
 		msg.Header["To"] = []string{flag.To}
-		if !strings.Contains(flag.To, "@") {
-			fmt.Fprintf(
-				os.Stderr,
-				"%s: Recipient doesn't appear to be an "+
-					"email address\n",
-				flag.To,
-			)
+		if len(headToAddy(msg.Header, "To")) == 0 {
+			fmt.Fprintf(os.Stderr, "%q: the recipient isn't an email address\n", flag.To)
+			os.Exit(1)
 		}
 	}
 	if flag.Subject != "" {
@@ -70,7 +71,13 @@ func readMessage(r io.Reader, name string) []byte {
 	}
 	// The exit only sends to To, Cc and Bcc addresses, or posts to
 	// Newsgroups, and drops a message without any, so it isn't sent at all.
-	if !hasRecipient(msg.Header) && msg.Header.Get("Newsgroups") == "" {
+	switch {
+	case hasRecipient(msg.Header):
+	case namesRecipient(msg.Header):
+		// An exit could post a message with a mistyped address as news.
+		fmt.Fprintf(os.Stderr, "%s: No recipient: To, Cc and Bcc have no valid email address\n", name)
+		os.Exit(1)
+	case msg.Header.Get("Newsgroups") == "":
 		fmt.Fprintf(os.Stderr, "%s: No recipient: the message needs a To, Cc, Bcc or Newsgroups header\n", name)
 		os.Exit(1)
 	}
@@ -88,6 +95,12 @@ func readMessage(r io.Reader, name string) []byte {
 			)
 		}
 	}
+	body, err := io.ReadAll(msg.Body)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%s: Error reading message: %v\n", name, err)
+		os.Exit(1)
+	}
+	msg.Body = bytes.NewReader(body)
 	plain := assemble(*msg)
 	if limited.N <= 0 {
 		fmt.Fprintf(os.Stderr, "%s: Message larger than %d bytes\n", name, maxMessageRead)
@@ -160,7 +173,11 @@ func mixprep() {
 		plain = readMessageFile(flag.Args[0])
 	} else if len(flag.Args) == 2 {
 		// Two args should be recipient and filename
-		flag.To = flag.Args[0]
+		if flag.To = flag.Args[0]; flag.To == "" {
+			// From a script, say.  The message can name others.
+			fmt.Fprintln(os.Stderr, "The recipient is empty")
+			os.Exit(1)
+		}
 		plain = readMessageFile(flag.Args[1])
 	} else {
 		fmt.Fprintf(os.Stderr, "Too many arguments: %q (expected [recipient] [filename])\n", flag.Args)
@@ -199,7 +216,7 @@ func mixprep() {
 		log.Error(err)
 		os.Exit(1)
 	}
-	var inChainFunc []string
+	warnExit(plain, inChain[len(inChain)-1])
 	copies := numCopies()
 	var cnum int // Chunk number
 	numc := int(math.Ceil(float64(plainLen) / float64(maxFragLength)))
@@ -218,8 +235,13 @@ func mixprep() {
 	// must reach the same exit remailer for the chunks to be reassembled.
 	var exitnode string // Address of exit node (for multiple copy chains)
 	var gotExit bool    // Flag to indicate an exit node has been selected
-	var firstByte int   // First byte of message slice
-	var lastByte int    // Last byte of message slice
+	// Each copy goes to one first hop, whatever the number of chunks.  Chosen
+	// anew for every chunk, a large message would show its sender to many
+	// remailers, and one of them could be working with the exit.  This has the
+	// chain of each copy's first chunk.
+	first := make([][]string, copies)
+	var firstByte int // First byte of message slice
+	var lastByte int  // Last byte of message slice
 	// All chunks and copies are encoded before the first is pooled, so a
 	// failure can't leave a part of the message to be sent.
 	var encoded []encodedMail
@@ -241,9 +263,17 @@ func mixprep() {
 				// previously select exitnode
 				inChain[len(inChain)-1] = exitnode
 			}
+			hops := slices.Clone(inChain)
+			if first[n] != nil {
+				hops[0] = first[n][0]
+			}
 			var chain []string
-			inChainFunc = append(inChain[:0:0], inChain...)
-			chain, err = makeChain(inChainFunc)
+			chain, err = makeChain(hops)
+			if err != nil && first[n] != nil {
+				// With both ends given, the hops drawn between them can leave
+				// none for the last one if there are only a few remailers.
+				chain, err = first[n], nil
+			}
 			if err != nil {
 				log.Error(err)
 				os.Exit(1)
@@ -255,10 +285,23 @@ func mixprep() {
 			//fmt.Println(chain)
 			if !gotExit {
 				exitnode = chain[len(chain)-1]
+				if numc > 1 {
+					if rem, rerr := Pubring.Get(exitnode); rerr == nil && rem.Middle() {
+						fmt.Fprintf(
+							os.Stderr,
+							"Message needs %d chunks, but %s is a middle remailer (only single-packet messages can end at a middle remailer)\n",
+							numc, inChain[len(inChain)-1],
+						)
+						os.Exit(1)
+					}
+				}
 				gotExit = true
 			}
 			// Retain the entry hop.  We need to mail the message to it.
 			sendTo := chain[0]
+			if first[n] == nil {
+				first[n] = chain
+			}
 			// Report the chain if we're running as a client, at debug
 			// level only: a log file shouldn't show who was mailed how.
 			if flag.Client {
@@ -276,17 +319,40 @@ func mixprep() {
 			encoded = append(encoded, encodedMail{sendTo, yamnMsg})
 		} // End of copies loop
 	} // End of fragments loop
-	for _, m := range encoded {
-		if err = outputMessage(m.sendTo, m.msg); err != nil {
-			log.Error(err)
-			os.Exit(1)
-		}
+	if err = outputMessages(encoded); err != nil {
+		log.Error(err)
+		os.Exit(1)
 	}
 
 	// Decide if we want to inject a dummy.  Not with --stdout: dummies are
 	// sent from the pool, and nothing else from this message is.
 	if !flag.NoDummy && !flag.Stdout && Pubring.HaveStats() && crandom.Dice() < 80 {
 		dummy()
+	}
+}
+
+// usualMaxRecipients is how many recipients an exit accepts by default
+// (mail.max_recipients).
+const usualMaxRecipients = 10
+
+// warnExit warns about a message that the exit is likely to drop, as nobody
+// would hear of that.
+func warnExit(plain []byte, exit string) {
+	msg, err := mail.ReadMessage(bytes.NewReader(plain))
+	if err != nil {
+		return
+	}
+	var addys []string
+	for _, k := range []string{"To", "Cc", "Bcc"} {
+		addys = append(addys, headToAddy(msg.Header, k)...)
+	}
+	n := len(uniqueAddresses(addys))
+	if n == 0 && exit == "*" {
+		fmt.Fprintln(clientOutput, "Warning: most exits don't post news and drop the article. "+
+			"Name one that does at the end of the chain, or mail it to a mail2news gateway.")
+	}
+	if n > usualMaxRecipients {
+		fmt.Fprintf(clientOutput, "Warning: the message has %d recipients. Most exits drop one with more than %d.\n", n, usualMaxRecipients)
 	}
 }
 
@@ -312,17 +378,38 @@ func parseChain(s string) ([]string, error) {
 // mailOutput receives the encrypted mails with --stdout.  Tests replace it.
 var mailOutput io.Writer = os.Stdout
 
-// outputMessage hands an encrypted mail for its first hop to the pool, or
-// with --stdout prints it as an mbox entry instead.
-func outputMessage(sendTo string, yamnMsg []byte) error {
-	if !flag.Stdout {
-		return writeMessageToPool(sendTo, yamnMsg)
+// outputMessages writes every encoded packet of a message to the pool (or
+// stdout).  If a pool write fails part way, the files already pooled for
+// this message are removed so no partial message is left to be sent.
+func outputMessages(encoded []encodedMail) error {
+	var pooled []string
+	for _, m := range encoded {
+		name, err := outputMessage(m.sendTo, m.msg)
+		if err != nil {
+			for _, f := range pooled {
+				poolDelete(f)
+			}
+			return err
+		}
+		if name != "" {
+			pooled = append(pooled, name)
+		}
 	}
+	return nil
+}
+
+// outputMessage hands an encrypted mail for its first hop to the pool, or
+// with --stdout prints it as an mbox entry instead.  It returns the pool
+// filename when a file was written to the pool.
+func outputMessage(sendTo string, yamnMsg []byte) (string, error) {
 	mail := new(bytes.Buffer)
 	if err := writeYamnMail(mail, sendTo, yamnMsg); err != nil {
-		return err
+		return "", err
 	}
-	return writeMbox(mailOutput, mail.Bytes())
+	if !flag.Stdout {
+		return writePoolFile("m", internalHeader(), mail.Bytes())
+	}
+	return "", writeMbox(mailOutput, mail.Bytes())
 }
 
 // numCopies returns how many copies of each chunk to send: the --copies flag

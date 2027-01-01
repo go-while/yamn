@@ -2,6 +2,7 @@ package keymgr
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"encoding/hex"
 	"fmt"
 	"github.com/dchest/blake2s"
@@ -30,12 +31,19 @@ type Remailer struct {
 	uptime  int       // Uptime (10ths of a %)
 }
 
+// Middle reports whether the remailer is a middleman (capability M) rather
+// than an exit.
+func (r Remailer) Middle() bool {
+	return strings.Contains(r.caps, "M")
+}
+
 type Pubring struct {
 	pubringFile    string // Pubring filename
 	statsFile      string // mlist type file
 	useExpired     bool   // Consider exired keys (for Echolot)
 	pub            map[string]Remailer
 	xref           map[string]string // A cross-reference of shortnames to addresses
+	known          map[string]bool   // Every address listed in pubring.mix, expired and held included
 	stats          bool              // Have current reliability stats been imported?
 	advertised     string            // The keyid a local server is currently advertising
 	keysImported   time.Time         // Timestamp on most recently read pubring.mix file
@@ -43,9 +51,16 @@ type Pubring struct {
 	statsGenerated time.Time         // Generated timestamp on mlist2.txt file
 	pinFile        string            // Key pins (see pins.go); "" for none
 	pinMode        PinMode
-	held           map[string]string // Remailers held by pinning, by name and address: why
-	pinEvents      []PinEvent        // What pinning reported at the last import
-	fetched        func() time.Time  // When the keyring's sources were last downloaded, if not its mtime
+	held           map[string]string  // Remailers held by pinning, by name and address: why
+	pinEvents      []PinEvent         // What pinning reported at the last import
+	sources        func() []KeySource // The keyrings that the keyring is merged from, if it is
+	quorum         int                // How many of them have to list a key
+}
+
+// KeySource is a keyring as a pinger published it.
+type KeySource struct {
+	Pubring []byte
+	Fetched time.Time // when it was downloaded
 }
 
 func NewPubring(pubfile, statfile string) *Pubring {
@@ -55,6 +70,7 @@ func NewPubring(pubfile, statfile string) *Pubring {
 		useExpired:  false,
 		pub:         make(map[string]Remailer),
 		xref:        make(map[string]string),
+		known:       make(map[string]bool),
 		stats:       false,
 	}
 }
@@ -79,12 +95,11 @@ func (p *Pubring) SetPinning(file string, mode PinMode) {
 	p.pinMode = mode
 }
 
-// SetFetched sets how to find when the keyring's sources were last
-// downloaded, for a keyring that is only rewritten when it changes (merged
-// from pingers).  Pinning counts another sighting of a held change only
-// after a new download.
-func (p *Pubring) SetFetched(fetched func() time.Time) {
-	p.fetched = fetched
+// SetSources sets how to read the pingers' keyrings, for a keyring that is
+// merged from those that quorum of them list.  It's only rewritten when it
+// changes, and doesn't say who still lists what, which pinning has to know.
+func (p *Pubring) SetSources(quorum int, sources func() []KeySource) {
+	p.quorum, p.sources = quorum, sources
 }
 
 // HasHeld reports whether pinning held a remailer at the last import.
@@ -179,6 +194,15 @@ func (p Pubring) Put(r Remailer) {
 	p.xref[r.name] = r.Address
 }
 
+// Known reports whether addr is listed in the public keyring, even if its
+// key has expired or is held by key pinning.
+func (p Pubring) Known(addr string) bool {
+	if _, ok := p.pub[addr]; ok {
+		return true
+	}
+	return p.known[addr]
+}
+
 // Get returns a remailer's public info when requested by name or address
 func (p Pubring) Get(ref string) (r Remailer, err error) {
 	var exists bool
@@ -226,10 +250,9 @@ func (p Pubring) Get(ref string) (r Remailer, err error) {
 
 // statsRow is one remailer's line in an mlist2.txt file.
 type statsRow struct {
-	name    string
-	latent  int    // Latency (minutes)
-	uptime  int    // Uptime (10ths of a %)
-	options string // Options column, as published
+	name   string
+	latent int // Latency (minutes)
+	uptime int // Uptime (10ths of a %)
 }
 
 // warnFunc reports a problem with a single entry of a keyring or stats
@@ -241,6 +264,23 @@ func stderrWarn(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, format+"\n", a...)
 }
 
+// usableKey reports whether pk isn't one of the few public keys, such as 32 zero
+// bytes, with which the shared key is the same for everybody: everyone could
+// read what is encrypted for them, and box.Seal panics.
+func usableKey(pk []byte) bool {
+	pub, err := ecdh.X25519().NewPublicKey(pk)
+	if err != nil {
+		return false
+	}
+	// Any private key gives the error.
+	priv, err := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{1}, 32))
+	if err != nil {
+		return false
+	}
+	_, err = priv.ECDH(pub)
+	return err == nil
+}
+
 // ImportStats reads an mlist2.txt style file into a Pubring struct
 func (p *Pubring) ImportStats() (err error) {
 	f, err := os.Open(p.statsFile)
@@ -248,11 +288,20 @@ func (p *Pubring) ImportStats() (err error) {
 		return
 	}
 	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return
+	}
 	generated, rows, err := readStats(f, p.statsFile, stderrWarn)
 	if err != nil {
 		return
 	}
 	p.statsGenerated = generated
+	for addy, rem := range p.pub {
+		rem.latent = 0
+		rem.uptime = 0
+		p.pub[addy] = rem
+	}
 	for _, row := range rows {
 		remAddr, exists := p.xref[row.name]
 		if _, held := p.held[row.name]; !exists && held {
@@ -268,10 +317,6 @@ func (p *Pubring) ImportStats() (err error) {
 		p.pub[remAddr] = tmp
 	}
 	// Update last-imported timestamp for stats
-	stat, err := os.Stat(p.statsFile)
-	if err != nil {
-		panic(err)
-	}
 	p.statsImported = stat.ModTime()
 	p.stats = true
 	return
@@ -283,6 +328,7 @@ func (p *Pubring) ImportStats() (err error) {
 func readStats(r io.Reader, name string, warn warnFunc) (generated time.Time, rows []statsRow, err error) {
 	scanner, skipped := lineScanner(r)
 	defer warnSkipped(warn, name, skipped)
+	warn = atMost(warn)
 	parsePhase := 0
 	/* Stat phases are:
 	0 Want Generated timestamp
@@ -309,10 +355,9 @@ func readStats(r io.Reader, name string, warn warnFunc) (generated time.Time, ro
 				parsePhase++
 			}
 		case 2:
-			// Expecting stats.  Splitting the line at the % sign takes
-			// out the risk of Options being interpreted as an
-			// unpredictable number of fields.
-			fields, options, _ := strings.Cut(line, "%")
+			// Expecting stats.  The Options after the % sign can have
+			// any number of fields, and aren't used.
+			fields, _, _ := strings.Cut(line, "%")
 			elements := strings.Fields(fields)
 			if len(elements) == 0 {
 				// An empty line implies we've read all stats entries
@@ -327,7 +372,10 @@ func readStats(r io.Reader, name string, warn warnFunc) (generated time.Time, ro
 			if !ok {
 				continue
 			}
-			row.options = strings.TrimSpace(options)
+			if len(rows) == maxKeys {
+				err = fmt.Errorf("more than %d remailers in the stats", maxKeys)
+				return
+			}
 			rows = append(rows, row)
 		}
 	}
@@ -383,7 +431,8 @@ func parseStatsRow(elements []string, warn warnFunc) (row statsRow, ok bool) {
 		warn("%s: Invalid uptime", row.name)
 		return
 	}
-	if uptmp < 0 || uptmp > 100 {
+	// Written so that NaN, which ParseFloat takes, is refused too.
+	if !(uptmp >= 0 && uptmp <= 100) {
 		warn("%s: Uptime out of range", row.name)
 		return
 	}
@@ -392,21 +441,18 @@ func parseStatsRow(elements []string, warn warnFunc) (row statsRow, ok bool) {
 	return row, true
 }
 
+// Headers returns the header lines of the keys in a pubring.mix file, also
+// of expired ones.
 func Headers(filename string) (headers []string, err error) {
-	var f *os.File
-	f, err = os.Open(filename)
+	f, err := os.Open(filename)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	scanner, _ := lineScanner(f)
-	for scanner.Scan() {
-		line := scanner.Text()
-		if len(strings.Split(line, " ")) == 7 {
-			headers = append(headers, line)
-		}
+	rems, err := readPubring(f, time.Now(), true, func(string, ...any) {})
+	for _, r := range rems {
+		headers = append(headers, r.header())
 	}
-	err = scanner.Err()
 	return
 }
 
@@ -422,27 +468,50 @@ func (p *Pubring) ImportPubring() (err error) {
 	if err != nil {
 		return
 	}
-	rems, err := readPubring(f, time.Now(), p.useExpired, stderrWarn)
+	now := time.Now()
+	all, err := readPubring(f, now, true, stderrWarn)
 	if err != nil {
 		return
 	}
-	// MergePingers decides ambiguous names and addresses by the pingers'
-	// votes; within one keyring there's nothing to decide by.
-	rems = dropAmbiguous(rems, stderrWarn)
-	p.held, p.pinEvents = nil, nil
+	known := make(map[string]bool)
+	var rems []Remailer
+	for _, r := range all {
+		known[r.Address] = true
+		if _, untilNextMidnight := midnights(r.until); !p.useExpired && now.After(untilNextMidnight) {
+			stderrWarn(
+				"Key expired: Name=%s, Key=%s, Date=%s",
+				r.name,
+				hex.EncodeToString(r.Keyid),
+				r.until.UTC().Format(date_format),
+			)
+			continue
+		}
+		rems = append(rems, r)
+	}
+	var pins *PinStore
 	if p.pinMode != PinOff && p.pinFile != "" {
-		var pins *PinStore
-		pins, err = LoadPins(p.pinFile)
-		if err != nil {
+		if pins, err = LoadPins(p.pinFile); err != nil {
 			return fmt.Errorf("key pins: %w", err)
 		}
-		fetched := stat.ModTime()
-		if p.fetched != nil {
-			if t := p.fetched(); t.After(fetched) {
-				fetched = t
+	}
+	// MergePingers decides ambiguous names and addresses by the pingers'
+	// votes; within one keyring only the pins can tell.
+	rems = dropAmbiguous(rems, pins, stderrWarn)
+	p.held, p.pinEvents = nil, nil
+	if pins != nil {
+		seen := newSightings(1)
+		if p.sources == nil {
+			seen.add(rems, stat.ModTime())
+		} else {
+			seen = newSightings(p.quorum)
+			for _, src := range p.sources() {
+				entries, err := readPubring(bytes.NewReader(src.Pubring), now, p.useExpired, func(string, ...any) {})
+				if err == nil {
+					seen.add(entries, src.Fetched)
+				}
 			}
 		}
-		rems, p.held, p.pinEvents = pins.check(rems, p.pinMode, time.Now(), fetched)
+		rems, p.held, p.pinEvents = pins.check(rems, p.pinMode, now, seen)
 		if err := pins.Save(); err != nil {
 			p.pinEvents = append(p.pinEvents, PinEvent{Warn: true, Msg: fmt.Sprintf("Saving key pins: %s", err)})
 		}
@@ -450,6 +519,7 @@ func (p *Pubring) ImportPubring() (err error) {
 	// Replace the keys, so keys that left the file are dropped.
 	p.pub = make(map[string]Remailer)
 	p.xref = make(map[string]string)
+	p.known = known
 	for _, rem := range rems {
 		p.Put(rem)
 	}
@@ -466,7 +536,9 @@ func (p *Pubring) ImportPubring() (err error) {
 func readPubring(r io.Reader, now time.Time, useExpired bool, warn warnFunc) (rems []Remailer, err error) {
 	scanner, skipped := lineScanner(r)
 	defer warnSkipped(warn, "keyring", skipped)
+	warn = atMost(warn)
 	var rem *Remailer
+	keys := 0 // also expired ones: a file must be readable for all uses
 	key_phase := 0
 	/* Key phases are:
 	0	Expecting header line
@@ -493,6 +565,13 @@ func readPubring(r io.Reader, now time.Time, useExpired bool, warn warnFunc) (re
 			if !ValidAddress(elements[1]) {
 				warn("%s: Invalid remailer address %q. Ignoring key.", elements[0], elements[1])
 				continue
+			}
+			if !validField(elements[3]) || !validField(elements[4]) {
+				warn("%s: Invalid version or capabilities. Ignoring key.", elements[0])
+				continue
+			}
+			if keys++; keys > maxKeys {
+				return nil, fmt.Errorf("more than %d keys in the keyring", maxKeys)
 			}
 			from, err := time.Parse(date_format, elements[5])
 			if err != nil {
@@ -576,6 +655,11 @@ func readPubring(r io.Reader, now time.Time, useExpired bool, warn warnFunc) (re
 				key_phase = 0
 				continue
 			}
+			if !usableKey(pkdata) {
+				warn("%s: Public key can't be used for encryption. Ignoring key.", rem.name)
+				key_phase = 0
+				continue
+			}
 			rem.PK = pkdata
 			key_phase = 4
 		case 4:
@@ -628,9 +712,12 @@ func ValidAddress(addr string) bool {
 
 // dropAmbiguous removes the keys whose name is used by several addresses,
 // or whose address is used by several names: there's no telling which one
-// is meant.  Several keys for one name and address (a key rotation) are
-// fine.
-func dropAmbiguous(rems []Remailer, warn warnFunc) []Remailer {
+// is meant, unless the name and address are pinned together.  Several keys
+// for one name and address (a key rotation) are fine.
+func dropAmbiguous(rems []Remailer, pins *PinStore, warn warnFunc) []Remailer {
+	pinned := func(r Remailer) bool {
+		return pins != nil && pins.Pins[r.Address] != nil && pins.Pins[r.Address].Name == r.name
+	}
 	addrs := make(map[string]map[string]bool) // name -> addresses
 	names := make(map[string]map[string]bool) // address -> names
 	for _, r := range rems {
@@ -646,6 +733,8 @@ func dropAmbiguous(rems []Remailer, warn warnFunc) []Remailer {
 	var keep []Remailer
 	for _, r := range rems {
 		switch {
+		case pinned(r):
+			keep = append(keep, r)
 		case len(addrs[r.name]) > 1:
 			warn("%s: Name is used by several addresses. Ignoring %s.", r.name, r.Address)
 		case len(names[r.Address]) > 1:
